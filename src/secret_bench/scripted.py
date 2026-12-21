@@ -9,11 +9,15 @@ from .actions import (
     Action, ActionStage, CallSpecialElection, DiscardPolicy, EnactPolicy, ExecutePlayer,
     InvestigateLoyalty, Nominate, PassDiscussion, PostMessage, RequestVeto, RespondToVeto,
 )
-from .board import Board, Phase, Policy, PublicMessage, RoundNumber, SeatId
-from .engine import Game, Observation, PoliciesSeen
+from .board import Board, BoardEvent, Phase, Policy, PublicMessage, RoundNumber, SeatId
+from .engine import DiscussionSchedule, Game, Observation, PoliciesSeen
 from .roles import Role
 
 Player = Callable[[Observation], Action]
+
+
+class PlayerError(RuntimeError):
+    """A player could not supply a decision."""
 
 
 class ActionRecord(BaseModel):
@@ -28,20 +32,41 @@ class Replay(BaseModel):
     """Trusted artifact: seed and decisions reconstruct private state and observations."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
-    version: Literal[1] = 1
+    # V1 opened with discussion, V2 starts with a nomination, V3 uses short reply windows.
+    version: Literal[1, 2, 3] = 1
     player_count: int
     seed: int
     actions: tuple[ActionRecord, ...]
 
-    def rebuild(self) -> Board:
-        game = Game(self.player_count, seed=self.seed)
+    @property
+    def discussion_schedule(self) -> DiscussionSchedule:
+        return "short-reply" if self.version == 3 else "current"
+
+    def new_game(self) -> Game:
+        return Game(self.player_count, seed=self.seed, opening_discussion=self.version == 1,
+                    discussion_schedule=self.discussion_schedule)
+
+    def restore(self) -> Game:
+        """Restore a trusted replay to its saved decision point, even if unfinished."""
+        game = self.new_game()
         for step in self.actions:
             if (game.board.round_number, game.stage) != (step.round_number, step.stage):
                 raise ValueError("Replay decision does not match the round and stage")
             game.apply(step.seat, step.action)
+        return game
+
+    def rebuild(self) -> Board:
+        game = self.restore()
         if game.board.result is None:
             raise ValueError("Replay ended before the game finished")
         return game.board
+
+
+class MatchInterrupted(RuntimeError):
+    def __init__(self, message: str, board: Board, replay: Replay) -> None:
+        super().__init__(message)
+        self.board = board
+        self.replay = replay
 
 
 def scripted_player(view: Observation) -> Action:
@@ -89,20 +114,44 @@ def scripted_player(view: Observation) -> Action:
 def run_scripted(
     player_count: int = 7, *, seed: int = 42,
     players: Mapping[int, Player] | None = None, max_actions: int = 2000,
+    on_public_event: Callable[[BoardEvent], None] | None = None,
+    resume: Replay | None = None, discussion_schedule: DiscussionSchedule | None = None,
 ) -> tuple[Board, Replay]:
-    game = Game(player_count, seed=seed)
+    if resume is not None and (resume.player_count, resume.seed) != (player_count, seed):
+        raise ValueError("Resume replay must match the player count and seed")
+    if resume is not None and discussion_schedule not in (None, resume.discussion_schedule):
+        raise ValueError("Resume replay must keep its discussion schedule")
+    version = resume.version if resume is not None else 3 if discussion_schedule == "short-reply" else 2
+    game = (Replay(version=version, player_count=player_count, seed=seed, actions=()).new_game()
+            if resume is None else resume.restore())
     if players is None:
         players = dict.fromkeys(game.board.rotation, scripted_player)
     elif set(players) != set(game.board.rotation):
         raise ValueError("Supply exactly one player for each seat")
 
-    records: list[ActionRecord] = []
+    records = list(resume.actions) if resume is not None else []
+    if resume is not None and on_public_event is not None:
+        for event in game.board.events:
+            on_public_event(event)
+
+    def replay() -> Replay:
+        return Replay(version=version, player_count=player_count,
+                      seed=seed, actions=tuple(records))
+
     while game.board.result is None:
         if len(records) >= max_actions:
-            raise RuntimeError(f"Game did not finish within {max_actions} actions")
+            raise MatchInterrupted(f"Game did not finish within {max_actions} actions", game.board, replay())
         seat = game.acting_seats[0]
-        action = players[seat](game.observe(seat))
+        try:
+            action = players[seat](game.observe(seat))
+        except PlayerError as exc:
+            raise MatchInterrupted(f"Seat {seat}, round {game.board.round_number}, {game.stage.value}: {exc}",
+                                   game.board, replay()) from exc
         record = ActionRecord(round_number=game.board.round_number, stage=game.stage, seat=seat, action=action)
+        public_count = len(game.board.events)
         game.apply(seat, record.action)
         records.append(record)
-    return game.board, Replay(player_count=player_count, seed=seed, actions=tuple(records))
+        if on_public_event is not None:
+            for event in game.board.events[public_count:]:
+                on_public_event(event)
+    return game.board, replay()

@@ -108,4 +108,6 @@ The President publicly selects a living player to execute. If that player is Hit
 
 ## Discussion and hidden information
 
+In the first round, the Presidential Candidate nominates immediately, without a pre-nomination discussion. Discussion of the proposed government still happens before voting. Later rounds also allow discussion before the nomination.
+
 Outside the Legislative Session, players may discuss nominations, proposed governments, enacted Policies, and executive decisions during the corresponding discussion opportunities. They may make truthful or false claims about hidden information, including their role, the Policies they saw, or an investigation result. Claims do not reveal or verify the underlying private information. The mandatory Hitler checks on execution or election as Chancellor at the required threshold are resolved truthfully, not left to player claims.

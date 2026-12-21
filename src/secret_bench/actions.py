@@ -15,6 +15,7 @@ class ActionModel(BaseModel):
 class PostMessage(ActionModel):
     kind: Literal["post_message"] = "post_message"
     text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+    reply_from: SeatId | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class PassDiscussion(ActionModel):

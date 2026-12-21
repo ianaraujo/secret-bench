@@ -16,7 +16,11 @@ from .board import (
     Government, Phase, Policy, PolicyEnacted, PublicMessage, RevealedBallot, RoundNumber, SeatId,
     VetoRequested, VetoResolved, WinReason,
 )
-from .roles import Role, assign_roles
+from .roles import PUBLIC_NAMES, Role, SeatAssignment, assign_roles
+
+DiscussionSchedule = Literal["current", "short-reply"]
+_SHORT_BASE_TURNS = 4
+_SHORT_REPLY_TURNS = 2
 
 
 class PrivateRecord(BaseModel):
@@ -55,6 +59,7 @@ class Observation(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
     board: Board
+    player_names: tuple[str, ...]
     seat: SeatId
     role: Role
     known_roles: tuple[KnownRole, ...]
@@ -65,6 +70,8 @@ class Observation(BaseModel):
     legal_actions: tuple[Action, ...] = ()
     # The finite actions above can't enumerate free-text messages.
     can_post_message: bool = False
+    eligible_replies: tuple[SeatId, ...] = Field(default=(), exclude_if=lambda value: not value)
+    reply_requested_by: SeatId | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class IllegalAction(ValueError):
@@ -72,10 +79,12 @@ class IllegalAction(ValueError):
 
 
 class Game:
-    def __init__(self, player_count: int, *, seed: int) -> None:
+    def __init__(self, player_count: int, *, seed: int, opening_discussion: bool = False,
+                 discussion_schedule: DiscussionSchedule = "current") -> None:
+        self._discussion_schedule = discussion_schedule
         self._rng = Random(seed)
-        assignments = assign_roles(player_count, seed=self._rng.getrandbits(64))
-        self._roles = {item.seat: item.character.role for item in assignments}
+        self._assignments = assign_roles(player_count, seed=self._rng.getrandbits(64))
+        self._roles = {item.seat: item.character.role for item in self._assignments}
         self._hitler = next(seat for seat, role in self._roles.items() if role is Role.HITLER)
         self._private: dict[int, list[PrivateEvent]] = {seat: [] for seat in self._roles}
         self._deck = [Policy.LIBERAL] * 6 + [Policy.FASCIST] * 11
@@ -87,13 +96,24 @@ class Game:
         self._board = Board.initial(
             player_count, first_presidential_candidate=self._rng.choice(tuple(self._roles))
         )
-        self._stage = ActionStage.NOMINATION_DISCUSSION
+        self._stage = ActionStage.NOMINATION
         self._speakers: deque[int] = deque()
-        self._discuss(self._stage, self.board.living_seats)
+        self._invited: dict[int, int] = {}
+        if opening_discussion:
+            self._discuss(ActionStage.NOMINATION_DISCUSSION, self.board.living_seats)
 
     @property
     def board(self) -> Board:
         return self._board
+
+    @property
+    def player_names(self) -> tuple[str, ...]:
+        return PUBLIC_NAMES[:self.board.starting_player_count]
+
+    @property
+    def private_roster(self) -> tuple[SeatAssignment, ...]:
+        """Trusted replay metadata; never include this roster in observations."""
+        return self._assignments
 
     @property
     def stage(self) -> ActionStage:
@@ -127,15 +147,24 @@ class Game:
             ActionStage.CHANCELLOR_ENACT_AFTER_DENIAL,
         ) else ()
         return Observation(
-            board=self.board, seat=seat, role=role, known_roles=known,
+            board=self.board, player_names=self.player_names, seat=seat, role=role, known_roles=known,
             private_history=tuple(self._private[seat]), policy_hand=tuple(hand),
             stage=self._stage if acting else None,
             legal_actions=self._legal_actions(seat) if acting else (),
             can_post_message=acting and self._can_post_message(),
+            eligible_replies=self._eligible_replies(seat) if acting else (),
+            reply_requested_by=self._invited.get(seat) if acting and self._can_post_message() else None,
         )
 
     def _can_post_message(self) -> bool:
         return PostMessage in action_types_for_stage(self._stage, pending_power=self.board.pending_power)
+
+    def _eligible_replies(self, seat: int) -> tuple[int, ...]:
+        if (self._discussion_schedule != "short-reply" or not self._can_post_message()
+                or len(self._invited) >= _SHORT_REPLY_TURNS):
+            return ()
+        return tuple(target for target in self.board.living_seats
+                     if target != seat and target not in self._speakers and target not in self._invited)
 
     def _legal_actions(self, seat: int) -> tuple[Action, ...]:
         options: list[Action] = []
@@ -178,10 +207,15 @@ class Game:
             raise IllegalAction("Action is not available to this seat at this stage")
 
         match action:
-            case PostMessage(text=text):
+            case PostMessage(text=text, reply_from=reply_from):
+                if reply_from is not None and reply_from not in self._eligible_replies(seat):
+                    raise IllegalAction("Reply target is not available in this discussion window")
                 phase = self.board.phase
                 assert phase in (Phase.NOMINATION, Phase.VOTING, Phase.POST_POLICY_DISCUSSION, Phase.EXECUTIVE)
                 self._update(PublicMessage(round_number=self._round, phase=phase, author=seat, text=text))
+                if reply_from is not None:
+                    self._invited[reply_from] = seat
+                    self._speakers.append(reply_from)
                 self._advance_discussion()
             case PassDiscussion():
                 self._advance_discussion()
@@ -255,6 +289,19 @@ class Game:
 
     def _discuss(self, stage: ActionStage, speakers: tuple[int, ...]) -> None:
         self._stage = stage
+        self._invited.clear()
+        if self._discussion_schedule == "short-reply":
+            living = self.board.living_seats
+            offset = (self._round - 1) % len(living)
+            rotation = living[offset:] + living[:offset]
+            president = self.board.presidential_candidate
+            officeholders = (president,) if stage is ActionStage.NOMINATION_DISCUSSION else (
+                president, self._government().chancellor,
+            )
+            others = tuple(seat for seat in rotation if seat not in officeholders)
+            others = others[:_SHORT_BASE_TURNS - len(officeholders)]
+            speakers = (officeholders + others if stage is ActionStage.POST_POLICY_DISCUSSION
+                        else others + officeholders)
         self._speakers = deque(speakers)
 
     def _advance_discussion(self) -> None:
@@ -271,7 +318,10 @@ class Game:
                     self._next_round()
                 else:
                     self._update(phase=Phase.EXECUTIVE)
-                    self._discuss(ActionStage.EXECUTIVE_DISCUSSION, self.board.living_seats)
+                    if self._discussion_schedule == "short-reply":
+                        self._stage = ActionStage.EXECUTIVE_ACTION
+                    else:
+                        self._discuss(ActionStage.EXECUTIVE_DISCUSSION, self.board.living_seats)
             case ActionStage.EXECUTIVE_DISCUSSION:
                 self._stage = ActionStage.EXECUTIVE_ACTION
 

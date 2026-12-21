@@ -27,6 +27,11 @@ class SeatAssignment(BaseModel):
     character: Character
 
 
+# Public table names are positional, not drawn from the secret character roster.
+# Keep this order stable for replay version 2.
+PUBLIC_NAMES = ("William", "Clara", "Arthur", "Helen", "Oscar", "Alice", "Henry", "Nora", "Hugo", "Rose")
+
+
 LIBERAL_CHARACTERS = (
     Character(name="Winston", namesake="Winston Churchill", role=Role.LIBERAL),
     Character(name="Eleanor", namesake="Eleanor Roosevelt", role=Role.LIBERAL),
@@ -51,8 +56,8 @@ _ROLE_COUNTS = {5: (3, 1), 6: (4, 1), 7: (4, 2), 8: (5, 2), 9: (5, 3), 10: (6, 3
 def assign_roles(player_count: int, *, seed: int) -> tuple[SeatAssignment, ...]:
     """Draw the required characters and shuffle them into seats numbered from 1.
 
-    The result is for trusted setup code only. Use seat numbers publicly:
-    character names and namesakes reveal faction, and Hitler's seat is not fixed.
+    The result is for trusted setup code only. These character names and
+    namesakes reveal faction; public table names are independent of assignment.
     """
     if player_count not in _ROLE_COUNTS:
         raise ValueError("Secret Hitler requires 5–10 players")

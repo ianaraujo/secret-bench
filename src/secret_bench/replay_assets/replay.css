@@ -1,0 +1,36 @@
+:root { color-scheme: dark; font: 16px/1.5 system-ui, sans-serif; background: #15181f; color: #f0f2f6; }
+* { box-sizing: border-box; }
+body { max-width: 78rem; padding: 1rem; margin: auto; }
+header, nav, .seats, .track { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
+header { justify-content: space-between; }
+nav { position: sticky; top: 0; z-index: 1; padding: .7rem 0; background: #15181f; }
+h1 { font-size: 1.5rem; }
+h2 { font-size: 1.1rem; margin-top: 0; }
+h3 { font-size: 1rem; }
+h1 span, h2 small, .muted { color: #b9c3d4; font-size: .85rem; }
+button, select { font: inherit; border: 1px solid #65728a; color: inherit; background: #262d38; border-radius: .35rem; padding: .25rem .5rem; }
+button:disabled { opacity: .45; }
+#matches { max-width: min(38rem, 77vw); }
+.scrub { flex: 1; display: flex; min-width: 8rem; gap: .5rem; }
+#step { flex: 1; min-width: 0; }
+.panels { display: grid; grid-template-columns: 1fr 1fr; gap: .9rem; }
+section { padding: 1rem; border: 1px solid #3e4859; border-radius: .6rem; min-width: 0; background: #20252f; }
+.wide { grid-column: 1 / -1; }
+.track { margin: .5rem 0; }
+.tile, .seat { border: 1px solid #65728a; padding: .2rem .45rem; border-radius: .3rem; }
+.tile { min-width: 1.7rem; text-align: center; }
+.filled.liberal { background: #155577; }
+.filled.fascist { background: #833833; }
+.filled.tracker { background: #6c5117; }
+.changed { outline: 2px solid #ffce73; outline-offset: 1px; }
+.seat.dead { opacity: .55; text-decoration: line-through; }
+.transcript { max-height: 24rem; overflow: auto; padding: 0 .25rem; }
+.message { border-left: 3px solid #586477; padding: .3rem .55rem; margin: .4rem 0; }
+.message.current { border-color: #ffce73; background: #3a3428; }
+.message p { margin: 0; white-space: pre-wrap; }
+pre, p, summary, .message { overflow-wrap: anywhere; }
+pre { white-space: pre-wrap; background: #171b22; padding: .65rem; border-radius: .3rem; }
+details { margin: .65rem 0; }
+summary { cursor: pointer; }
+@media (max-width: 48rem) { .panels { grid-template-columns: 1fr; } }
+EOF

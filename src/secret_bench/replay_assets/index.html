@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Secret Bench · Replay</title>
+  <link rel="stylesheet" href="/replay.css">
+  <script src="/replay.js" defer></script>
+</head>
+<body>
+  <header>
+    <h1>Secret Bench <span>Private replay</span></h1>
+    <label>Match <select id="matches" disabled><option>Loading…</option></select></label>
+  </header>
+  <p id="status" role="status"></p>
+  <main id="viewer" hidden>
+    <nav aria-label="Playback">
+      <button id="previous" type="button" aria-label="Previous step">←</button>
+      <button id="play" type="button">Play</button>
+      <button id="next" type="button" aria-label="Next step">→</button>
+      <label class="scrub">Step <input id="step" type="range" min="0" value="0"></label>
+      <output id="position" for="step"></output>
+      <label>Speed <select id="speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select></label>
+    </nav>
+    <div class="panels">
+      <section>
+        <h2>Public board <small>after the action · private name labels</small></h2>
+        <div id="board"></div>
+      </section>
+      <section>
+        <h2>Public discussion</h2>
+        <div id="discussion" class="transcript" tabindex="0" aria-label="Public discussion transcript"></div>
+      </section>
+      <section class="wide">
+        <h2>Decision <small>private analyst view</small></h2>
+        <div id="decision"></div>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

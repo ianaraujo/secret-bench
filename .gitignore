@@ -9,5 +9,11 @@ wheels/
 # Virtual environments
 .venv
 
+# Local credentials
+/.env
+
 # Generated match transcripts and replays
 /runs/
+
+# Private local replay archive and SQLite sidecars
+/.replays.sqlite3*

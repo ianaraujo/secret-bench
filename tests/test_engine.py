@@ -39,6 +39,77 @@ def test_seven_scripted_players_finish_and_replay(seed, reason):
         assert run_scripted(seed=seed) == (board, replay)
 
 
+def test_only_first_pre_nomination_discussion_is_skipped():
+    game = Game(7, seed=42)
+    assert game.stage is ActionStage.NOMINATION
+    president, = game.acting_seats
+    with pytest.raises(IllegalAction):
+        game.apply(president, PostMessage(text="Too early"))
+    game.apply(president, scripted_player(game.observe(president)))
+    assert game.stage is ActionStage.GOVERNMENT_DISCUSSION
+    assert game.observe(game.acting_seats[0]).can_post_message
+    advance_to(game, lambda g: g.board.round_number == 2)
+    assert game.stage is ActionStage.NOMINATION_DISCUSSION
+
+
+def test_short_windows_admit_two_named_replies_and_reject_unavailable_targets():
+    game = Game(7, seed=42, discussion_schedule="short-reply")
+    president, = game.acting_seats
+    game.apply(president, scripted_player(game.observe(president)))
+    first, = game.acting_seats
+    targets = game.observe(first).eligible_replies
+    assert targets
+    with pytest.raises(IllegalAction, match="Reply target"):
+        game.apply(first, PostMessage(text="My own reply", reply_from=first))
+    game.apply(first, PostMessage(text="What do you think?", reply_from=targets[0]))
+    second, = game.acting_seats
+    assert targets[0] not in game.observe(second).eligible_replies
+    ally = game.observe(second).eligible_replies[0]
+    game.apply(second, PostMessage(text="Would you support this government?", reply_from=ally))
+    for _ in range(2):
+        seat, = game.acting_seats
+        view = game.observe(seat)
+        assert not view.eligible_replies and view.reply_requested_by is None
+        game.apply(seat, scripted_player(view))
+    for target, asker in [(targets[0], first), (ally, second)]:
+        assert game.acting_seats == (target,)
+        view = game.observe(target)
+        assert view.reply_requested_by == asker and not view.eligible_replies
+        game.apply(target, scripted_player(view))
+    assert game.stage is ActionStage.VOTING
+
+
+def test_short_schedule_replays_and_resumes_without_a_separate_executive_window():
+    board, replay = run_scripted(seed=42, discussion_schedule="short-reply")
+    assert replay.version == 3 and replay.rebuild() == board
+    assert any(record.stage is ActionStage.EXECUTIVE_ACTION for record in replay.actions)
+    assert all(record.stage is not ActionStage.EXECUTIVE_DISCUSSION for record in replay.actions)
+    restored = Replay.model_validate_json(replay.model_copy(update={"actions": replay.actions[:10]}).model_dump_json())
+    assert run_scripted(seed=42, resume=restored) == (board, replay)
+    with pytest.raises(ValueError, match="keep its discussion schedule"):
+        run_scripted(seed=42, resume=restored, discussion_schedule="current")
+    baseline, baseline_replay = run_scripted(seed=42)
+    meaningful = lambda game: [r for r in game.actions if not r.stage.value.endswith("_discussion")]
+    assert meaningful(replay) == meaningful(baseline_replay) and board.result == baseline.result
+    assert len(replay.actions) < len(baseline_replay.actions)
+
+
+def test_legacy_replay_keeps_its_opening_discussion_when_resumed():
+    legacy = Replay.model_validate_json('{"player_count":7,"seed":42,"actions":[]}')
+    assert legacy.restore().stage is ActionStage.NOMINATION_DISCUSSION
+    board, recorded = run_scripted(seed=42, resume=legacy)
+    assert recorded.version == 1
+    assert recorded.actions[0].stage is ActionStage.NOMINATION_DISCUSSION
+    assert recorded.rebuild() == board
+
+
+def test_public_names_do_not_change_with_role_assignments():
+    games = [Game(7, seed=seed) for seed in range(8)]
+    assert all(game.observe(1).player_names == games[0].player_names for game in games)
+    assert len(set(games[0].player_names)) == 7
+    assert len({game.observe(1).role for game in games}) > 1
+
+
 @pytest.mark.parametrize("player_count", [5, 7])
 def test_only_entitled_seats_know_starting_identities(player_count):
     game = Game(player_count, seed=42)
