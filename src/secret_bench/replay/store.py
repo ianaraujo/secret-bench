@@ -7,9 +7,9 @@ from contextlib import closing
 from pathlib import Path
 from typing import Iterator, Mapping
 
-from .agents import public_election_facts
-from .player_names import named_references
-from .scripted import Replay
+from ..agents import public_election_facts
+from ..player_names import named_references
+from ..scripted import Replay
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS matches (

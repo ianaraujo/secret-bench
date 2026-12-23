@@ -8,12 +8,13 @@ from pathlib import Path
 import uvicorn
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from .replay_store import connect, default_database
-from .roles import PUBLIC_NAMES
+from ..roles import PUBLIC_NAMES
+from .store import connect, default_database
 
-ASSETS = Path(__file__).with_name("replay_assets")
+ASSETS = Path(__file__).with_name("static")
 
 
 def create_app(database: Path) -> FastAPI:
@@ -37,25 +38,23 @@ def create_app(database: Path) -> FastAPI:
 
     @app.get("/arthur.png")
     def arthur():
-        return FileResponse(ASSETS / "arthur.png", media_type="image/png")
+        return FileResponse(ASSETS / "portraits" / "arthur.png", media_type="image/png")
 
     @app.get("/cast/{name}.png")
     def cast_portrait(name: str):
         if name not in {"henry", "nora", "hugo", "rose"}:
             raise HTTPException(status_code=404, detail="Unknown portrait")
-        return FileResponse(ASSETS / f"{name}.png", media_type="image/png")
+        return FileResponse(ASSETS / "portraits" / f"{name}.png", media_type="image/png")
 
     @app.get("/portraits.png")
     def portraits():
-        return FileResponse(ASSETS / "portraits.png", media_type="image/png")
+        return FileResponse(ASSETS / "portraits" / "portraits.png", media_type="image/png")
 
-    @app.get("/replay.js")
-    def script():
-        return FileResponse(ASSETS / "replay.js", media_type="text/javascript")
+    app.mount("/js", StaticFiles(directory=ASSETS / "js"), name="js")
 
     @app.get("/replay.css")
     def css():
-        return FileResponse(ASSETS / "replay.css", media_type="text/css")
+        return FileResponse(ASSETS / "css" / "replay.css", media_type="text/css")
 
     @app.get("/api/matches")
     def matches():

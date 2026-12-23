@@ -7,8 +7,8 @@ from fastapi.testclient import TestClient
 
 from secret_bench import main
 from secret_bench.actions import PostMessage
-from secret_bench.replay_store import archive_match, build_frames, connect
-from secret_bench.replay_web import create_app
+from secret_bench.replay.store import archive_match, build_frames, connect
+from secret_bench.replay.web import create_app
 from secret_bench.roles import PUBLIC_NAMES
 from secret_bench.scripted import run_scripted, scripted_player
 
@@ -64,7 +64,10 @@ def test_cli_archives_interrupted_match_and_serves_it(tmp_path, monkeypatch):
         result = client.get("/")
         assert result.status_code == 200 and "Private replay" in result.text
         assert result.headers["cache-control"] == "no-store"
-        assert client.get("/replay.js").status_code == 200
+        for module in ("playback", "table", "inspector", "shared"):
+            response = client.get(f"/js/{module}.js")
+            assert response.status_code == 200
+            assert "javascript" in response.headers["content-type"]
         assert client.get("/replay.css").status_code == 200
         for name in ("henry", "nora", "hugo", "rose"):
             assert client.get(f"/cast/{name}.png").headers["content-type"] == "image/png"

@@ -2,7 +2,7 @@ def main() -> None:
     import sys
 
     if sys.argv[1:2] == ["replay"]:
-        from .replay_web import serve_cli
+        from .replay.web import serve_cli
 
         serve_cli(sys.argv[2:])
         return
@@ -21,7 +21,7 @@ def main() -> None:
     from .agents import Attempt, ForcedDecision, LLMPlayer, PromptContext, Provider
     from .board import BoardEvent
     from .costs import MatchCosts, official_pricing
-    from .replay_store import default_database, save_run
+    from .replay.store import default_database, save_run
     from .scripted import MatchInterrupted, Replay, run_scripted, scripted_player
 
     parser = ArgumentParser(description="Play a seeded game with scripted and/or LLM players.",

@@ -3,7 +3,7 @@
 from contextlib import closing
 
 from secret_bench.actions import ActionStage, RequestVeto, RespondToVeto
-from secret_bench.replay_store import archive_match, connect, default_database
+from secret_bench.replay.store import archive_match, connect, default_database
 from secret_bench.scripted import run_scripted, scripted_player
 
 
