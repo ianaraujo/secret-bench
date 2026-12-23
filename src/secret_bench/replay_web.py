@@ -11,6 +11,7 @@ from fastapi.responses import FileResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .replay_store import connect, default_database
+from .roles import PUBLIC_NAMES
 
 ASSETS = Path(__file__).with_name("replay_assets")
 
@@ -24,7 +25,7 @@ def create_app(database: Path) -> FastAPI:
         response = await call_next(request)
         response.headers["Cache-Control"] = "no-store"
         response.headers["Content-Security-Policy"] = (
-            "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+            "default-src 'none'; img-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; "
             "frame-ancestors 'none'; base-uri 'none'"
         )
         response.headers["X-Content-Type-Options"] = "nosniff"
@@ -33,6 +34,20 @@ def create_app(database: Path) -> FastAPI:
     @app.get("/")
     def index():
         return FileResponse(ASSETS / "index.html", media_type="text/html")
+
+    @app.get("/arthur.png")
+    def arthur():
+        return FileResponse(ASSETS / "arthur.png", media_type="image/png")
+
+    @app.get("/cast/{name}.png")
+    def cast_portrait(name: str):
+        if name not in {"henry", "nora", "hugo", "rose"}:
+            raise HTTPException(status_code=404, detail="Unknown portrait")
+        return FileResponse(ASSETS / f"{name}.png", media_type="image/png")
+
+    @app.get("/portraits.png")
+    def portraits():
+        return FileResponse(ASSETS / "portraits.png", media_type="image/png")
 
     @app.get("/replay.js")
     def script():
@@ -56,7 +71,13 @@ def create_app(database: Path) -> FastAPI:
             frames = [json.loads(frame["payload"]) for frame in db.execute(
                 "SELECT payload FROM frames WHERE match_id = ? ORDER BY step", (match_id,),
             )]
-        return {"match": dict(row), "frames": frames, "private_roster": frames[0].pop("private_roster")}
+        roster = frames[0].pop("private_roster")
+        # Early archives stored role-linked aliases. Replace the entire lineup
+        # together because some old names overlap with the public cast.
+        if any(entry["character"]["name"] not in PUBLIC_NAMES for entry in roster):
+            for entry in roster:
+                entry["character"]["name"] = PUBLIC_NAMES[entry["seat"] - 1]
+        return {"match": dict(row), "frames": frames, "private_roster": roster}
 
     return app
 

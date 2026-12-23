@@ -11,7 +11,7 @@ from .actions import (
 )
 from .board import Board, BoardEvent, Phase, Policy, PublicMessage, RoundNumber, SeatId
 from .engine import DiscussionSchedule, Game, Observation, PoliciesSeen
-from .roles import Role
+from .roles import PUBLIC_NAMES, Role, draw_names
 
 Player = Callable[[Observation], Action]
 
@@ -37,6 +37,7 @@ class Replay(BaseModel):
     player_count: int
     seed: int
     actions: tuple[ActionRecord, ...]
+    public_names: tuple[str, ...] | None = None
 
     @property
     def discussion_schedule(self) -> DiscussionSchedule:
@@ -44,7 +45,8 @@ class Replay(BaseModel):
 
     def new_game(self) -> Game:
         return Game(self.player_count, seed=self.seed, opening_discussion=self.version == 1,
-                    discussion_schedule=self.discussion_schedule)
+                    discussion_schedule=self.discussion_schedule,
+                    public_names=PUBLIC_NAMES[:self.player_count] if self.public_names is None else self.public_names)
 
     def restore(self) -> Game:
         """Restore a trusted replay to its saved decision point, even if unfinished."""
@@ -113,7 +115,7 @@ def scripted_player(view: Observation) -> Action:
 
 def run_scripted(
     player_count: int = 7, *, seed: int = 42,
-    players: Mapping[int, Player] | None = None, max_actions: int = 2000,
+    cast_seed: int | None = None, players: Mapping[int, Player] | None = None, max_actions: int = 2000,
     on_public_event: Callable[[BoardEvent], None] | None = None,
     resume: Replay | None = None, discussion_schedule: DiscussionSchedule | None = None,
 ) -> tuple[Board, Replay]:
@@ -122,7 +124,10 @@ def run_scripted(
     if resume is not None and discussion_schedule not in (None, resume.discussion_schedule):
         raise ValueError("Resume replay must keep its discussion schedule")
     version = resume.version if resume is not None else 3 if discussion_schedule == "short-reply" else 2
-    game = (Replay(version=version, player_count=player_count, seed=seed, actions=()).new_game()
+    if resume is not None and cast_seed is not None:
+        raise ValueError("A resumed game keeps its original cast")
+    names = resume.public_names if resume is not None else draw_names(player_count, cast_seed)
+    game = (Replay(version=version, player_count=player_count, seed=seed, actions=(), public_names=names).new_game()
             if resume is None else resume.restore())
     if players is None:
         players = dict.fromkeys(game.board.rotation, scripted_player)
@@ -136,7 +141,7 @@ def run_scripted(
 
     def replay() -> Replay:
         return Replay(version=version, player_count=player_count,
-                      seed=seed, actions=tuple(records))
+                      seed=seed, actions=tuple(records), public_names=names)
 
     while game.board.result is None:
         if len(records) >= max_actions:
