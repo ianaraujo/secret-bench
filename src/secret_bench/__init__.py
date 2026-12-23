@@ -28,6 +28,7 @@ def main() -> None:
                             epilog="Use 'secret-bench replay serve' to view archived matches.")
     parser.add_argument("--players", type=int, choices=range(5, 11), help="Default: 7 for a new match")
     parser.add_argument("--seed", type=int, help="Default: 42 for a new match")
+    parser.add_argument("--cast-seed", type=int, help="Repeat a public cast independently of the game seed")
     parser.add_argument("--resume", type=Path, help="Resume a trusted private replay into a new output directory")
     parser.add_argument("--output-dir", type=Path, help="Defaults to runs/scripted or runs/llm")
     parser.add_argument("--replay-db", type=Path, default=default_database(),
@@ -71,6 +72,8 @@ def main() -> None:
     args = parser.parse_args()
     resume = None
     if args.resume is not None:
+        if args.cast_seed is not None:
+            parser.error("--resume keeps the saved lineup, omit --cast-seed")
         if args.output_dir is None or args.output_dir.resolve() == args.resume.resolve().parent:
             parser.error("--resume requires a different --output-dir from the source replay")
         try:
@@ -236,7 +239,7 @@ def main() -> None:
                     players[seat] = LLMPlayer(providers[seat_models[seat]], context, args.max_attempts, log_attempt,
                                               before_attempt=costs.before_attempt, log_forced=log_forced)
                 try:
-                    board, replay = run_scripted(args.players, seed=args.seed, players=players,
+                    board, replay = run_scripted(args.players, seed=args.seed, cast_seed=args.cast_seed, players=players,
                                                  max_actions=args.max_actions, on_public_event=log_public_event,
                                                  resume=resume, discussion_schedule=args.discussion_schedule)
                 finally:
@@ -249,7 +252,7 @@ def main() -> None:
                     else:
                         print("Cached prompt tokens: not reported by provider")
         else:
-            board, replay = run_scripted(args.players, seed=args.seed, max_actions=args.max_actions,
+            board, replay = run_scripted(args.players, seed=args.seed, cast_seed=args.cast_seed, max_actions=args.max_actions,
                                          on_public_event=log_public_event, resume=resume,
                                          discussion_schedule=args.discussion_schedule)
     except MatchInterrupted as exc:

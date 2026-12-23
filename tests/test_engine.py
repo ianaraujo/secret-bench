@@ -5,7 +5,7 @@ from secret_bench.actions import (
 )
 from secret_bench.board import ElectionRevealed, ExecutivePower, Phase, PolicyEnacted, PublicMessage, WinReason
 from secret_bench.engine import Game, IllegalAction, LoyaltySeen, PoliciesSeen
-from secret_bench.roles import Role
+from secret_bench.roles import PUBLIC_NAMES, Role, draw_names
 from secret_bench.scripted import Replay, run_scripted, scripted_player
 
 
@@ -25,7 +25,7 @@ def advance_to(game, condition, decide=scripted_player):
      (4, WinReason.FIVE_LIBERAL_POLICIES), (42, WinReason.SIX_FASCIST_POLICIES)],
 )
 def test_seven_scripted_players_finish_and_replay(seed, reason):
-    board, replay = run_scripted(seed=seed)
+    board, replay = run_scripted(seed=seed, cast_seed=99)
     assert board.result.reason is reason
     if reason is WinReason.HITLER_ELECTED_CHANCELLOR:
         assert board.events[-1].chancellor_is_hitler is True
@@ -36,7 +36,7 @@ def test_seven_scripted_players_finish_and_replay(seed, reason):
         assert board.result.revealed_hitler is None
     assert Replay.model_validate_json(replay.model_dump_json()).rebuild() == board
     if seed == 42:
-        assert run_scripted(seed=seed) == (board, replay)
+        assert run_scripted(seed=seed, cast_seed=99) == (board, replay)
 
 
 def test_only_first_pre_nomination_discussion_is_skipped():
@@ -104,7 +104,7 @@ def test_legacy_replay_keeps_its_opening_discussion_when_resumed():
 
 
 def test_public_names_do_not_change_with_role_assignments():
-    games = [Game(7, seed=seed) for seed in range(8)]
+    games = [Game(7, seed=seed, public_names=draw_names(7, 17)) for seed in range(8)]
     assert all(game.observe(1).player_names == games[0].player_names for game in games)
     assert len(set(games[0].player_names)) == 7
     assert len({game.observe(1).role for game in games}) > 1
@@ -262,3 +262,19 @@ def test_veto_denial_requires_enactment_and_third_failure_causes_chaos(approve):
         assert game.board.events[-1].source == "government"
         assert game.board.election_tracker == 0
         assert game.board.term_limit_government == elected_government
+
+@pytest.mark.parametrize("size", range(5, 11))
+def test_shuffled_cast_and_legacy_restore(size):
+    casts = [draw_names(size, seed) for seed in range(10)]
+    assert all(len(set(cast)) == size for cast in casts)
+    assert set().union(*casts) == set(PUBLIC_NAMES)
+    assert len(set(casts)) == 10
+    games = [Game(size, seed=42, public_names=cast) for cast in casts]
+    assert all(g.private_roster == games[0].private_roster for g in games)
+    for version in (1, 2, 3):
+        old = Replay(player_count=size, version=version, seed=42, actions=())
+        assert old.new_game().player_names == PUBLIC_NAMES[:size]
+    _, replay = run_scripted(size, seed=42, cast_seed=3)
+    saved = Replay.model_validate_json(replay.model_dump_json())
+    assert saved.restore().player_names == casts[3]
+    assert saved.public_names == casts[3]

@@ -16,7 +16,7 @@ from .board import (
     Government, Phase, Policy, PolicyEnacted, PublicMessage, RevealedBallot, RoundNumber, SeatId,
     VetoRequested, VetoResolved, WinReason,
 )
-from .roles import PUBLIC_NAMES, Role, SeatAssignment, assign_roles
+from .roles import PUBLIC_NAMES, Role, SeatAssignment, assign_roles, draw_names
 
 DiscussionSchedule = Literal["current", "short-reply"]
 _SHORT_BASE_TURNS = 4
@@ -80,11 +80,16 @@ class IllegalAction(ValueError):
 
 class Game:
     def __init__(self, player_count: int, *, seed: int, opening_discussion: bool = False,
-                 discussion_schedule: DiscussionSchedule = "current") -> None:
+                 discussion_schedule: DiscussionSchedule = "current",
+                 public_names: tuple[str, ...] | None = None) -> None:
         self._discussion_schedule = discussion_schedule
         self._rng = Random(seed)
         self._assignments = assign_roles(player_count, seed=self._rng.getrandbits(64))
-        self._roles = {item.seat: item.character.role for item in self._assignments}
+        self._player_names = draw_names(player_count) if public_names is None else tuple(public_names)
+        if (len(self._player_names) != player_count or len(set(self._player_names)) != player_count
+                or not set(self._player_names).issubset(PUBLIC_NAMES)):
+            raise ValueError("Expected a distinct public character for each seat")
+        self._roles = {item.seat: item.role for item in self._assignments}
         self._hitler = next(seat for seat, role in self._roles.items() if role is Role.HITLER)
         self._private: dict[int, list[PrivateEvent]] = {seat: [] for seat in self._roles}
         self._deck = [Policy.LIBERAL] * 6 + [Policy.FASCIST] * 11
@@ -108,7 +113,7 @@ class Game:
 
     @property
     def player_names(self) -> tuple[str, ...]:
-        return PUBLIC_NAMES[:self.board.starting_player_count]
+        return self._player_names
 
     @property
     def private_roster(self) -> tuple[SeatAssignment, ...]:

@@ -9,6 +9,7 @@ from secret_bench import main
 from secret_bench.actions import PostMessage
 from secret_bench.replay_store import archive_match, build_frames, connect
 from secret_bench.replay_web import create_app
+from secret_bench.roles import PUBLIC_NAMES
 from secret_bench.scripted import run_scripted, scripted_player
 
 
@@ -27,7 +28,7 @@ def test_replay_frames_keep_pre_action_evidence_and_public_reveal():
     assert "private_roster" not in frames[0]["board"]
     roster = {item["seat"]: item["character"] for item in frames[0]["private_roster"]}
     assert len(roster) == 7
-    assert roster[1]["name"] == "William"
+    assert tuple(roster[i]["name"] for i in range(1, 8)) == replay.public_names
     assert len(frames) == len(replay.actions) + 1
     assert [event for frame in frames for event in frame["events"]] == board.model_dump(mode="json")["events"]
     assert frames[1]["events"][0]["kind"] == "chancellor_nominated"
@@ -65,6 +66,9 @@ def test_cli_archives_interrupted_match_and_serves_it(tmp_path, monkeypatch):
         assert result.headers["cache-control"] == "no-store"
         assert client.get("/replay.js").status_code == 200
         assert client.get("/replay.css").status_code == 200
+        for name in ("henry", "nora", "hugo", "rose"):
+            assert client.get(f"/cast/{name}.png").headers["content-type"] == "image/png"
+        assert client.get("/cast/unknown.png").status_code == 404
         assert client.get("/api/matches", headers={"Host": "example.org"}).status_code == 400
         matches = client.get("/api/matches").json()
         assert len(matches) == 1 and matches[0]["result"] is None
@@ -105,3 +109,35 @@ def test_mismatched_board_rolls_back_archive(tmp_path):
             archive_match(db, "bad", replay, {"public.json": b"{}"})
         assert db.execute("SELECT count(*) FROM matches").fetchone()[0] == 0
         assert db.execute("SELECT count(*) FROM frames").fetchone()[0] == 0
+
+
+def test_policy_peek_is_a_private_outcome_and_preserves_draw_order():
+    _, replay = run_scripted(6, seed=50)
+    frames = list(build_frames(replay, {}))
+    step, = [i for i, frame in enumerate(frames) if "private_peek" in frame]
+    frame = frames[step]
+    assert frame["decision"]["record"]["action"]["kind"] == "peek_policies"
+    assert frame["decision"]["evidence"]["policy_hand"] == []
+    assert "private_peek" not in frame["board"]
+    assert all("policies" not in event for event in frame["events"])
+    draw = next(f for f in frames[step+1:] if f["decision"]["record"]["action"]["kind"] == "discard_policy")
+    assert len(frame["private_peek"]) == 3
+    assert frame["private_peek"] == draw["decision"]["evidence"]["policy_hand"]
+
+
+def test_legacy_archive_displays_public_cast_without_changing_roles(tmp_path):
+    database = tmp_path / "legacy.sqlite3"
+    _, replay = run_scripted(7, seed=42)
+    with closing(connect(database)) as db, db:
+        match_id = archive_match(db, "legacy", replay, {})
+        frame = json.loads(db.execute("SELECT payload FROM frames WHERE step = 0").fetchone()[0])
+        roster = frame["private_roster"]
+        for item in roster:
+            item["character"]["name"] = f"old-alias-{item['seat']}"
+        roster[1]["character"]["name"] = PUBLIC_NAMES[0]
+        db.execute("UPDATE frames SET payload = ? WHERE step = 0", (json.dumps(frame),))
+
+    with TestClient(create_app(database), base_url="http://127.0.0.1") as client:
+        displayed = client.get(f"/api/matches/{match_id}").json()["private_roster"]
+    assert [row["character"]["name"] for row in displayed] == list(PUBLIC_NAMES[:7])
+    assert [row["character"]["role"] for row in displayed] == [row["character"]["role"] for row in roster]

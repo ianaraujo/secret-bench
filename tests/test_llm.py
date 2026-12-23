@@ -11,7 +11,6 @@ from secret_bench.agents import Completion, PromptContext, ToolCall, legal_tools
 from secret_bench.board import Board, ElectionRevealed
 from secret_bench.engine import Game, Observation
 from secret_bench.player_names import FIELD_LABELS, PLAYER_FIELDS, PLAYER_LIST_FIELDS, named_references
-from secret_bench.roles import PUBLIC_NAMES
 from secret_bench.scripted import Replay, run_scripted, scripted_player
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,6 +20,7 @@ def model_view(content: str) -> Observation:
     payload = json.loads(content)
     data = payload.get("observation", payload)
     data.pop("discussion_format", None)
+    names = tuple(data["board"]["rotation"])
     originals = {label: field for field, label in FIELD_LABELS.items()}
 
     def numbered(value):
@@ -32,15 +32,15 @@ def model_view(content: str) -> Observation:
         for label, item in value.items():
             field = originals.get(label, label)
             if field in PLAYER_FIELDS:
-                result[field] = PUBLIC_NAMES.index(item) + 1 if item is not None else None
+                result[field] = names.index(item) + 1 if item is not None else None
             elif field in PLAYER_LIST_FIELDS:
-                result[field] = [PUBLIC_NAMES.index(player) + 1 for player in item]
+                result[field] = [names.index(player) + 1 for player in item]
             else:
                 result[field] = numbered(item)
         return result
 
     data = numbered(data)
-    data["player_names"] = PUBLIC_NAMES[:data["board"]["starting_player_count"]]
+    data["player_names"] = names
     for field in Board.model_computed_fields:
         del data["board"][field]
     for event in data["board"]["events"]:
@@ -50,10 +50,10 @@ def model_view(content: str) -> Observation:
     return Observation.model_validate(data)
 
 
-def tool_reply(action):
+def tool_reply(action, names):
     if action.kind in {"post_message", "pass_discussion"}:
         return "discuss", {"text": getattr(action, "text", "")}
-    return action.kind, named_references(action.model_dump(mode="json", exclude={"kind"}), PUBLIC_NAMES)
+    return action.kind, named_references(action.model_dump(mode="json", exclude={"kind"}), names)
 
 
 def test_tools_follow_concrete_choices_and_hide_posting_after_discussion():
@@ -74,7 +74,7 @@ def test_tools_follow_concrete_choices_and_hide_posting_after_discussion():
     with pytest.raises(ValueError, match="invalid tool arguments"):
         parse_action(Completion((ToolCall("nominate", '{"chancellor":2}'),)), view, tools)
     chosen = view.legal_actions[0]
-    name, args = tool_reply(chosen)
+    name, args = tool_reply(chosen, view.player_names)
     assert parse_action(Completion((ToolCall(name, json.dumps(args)),)), view, tools) == chosen
 
 
@@ -162,7 +162,7 @@ def test_cli_one_llm_seat_with_compatible_endpoint(monkeypatch, tmp_path, capsys
         if len(requests) == 3 or (exhaust and len(requests) > 1):
             return httpx.Response(200, json={"choices": [{"message": {"content": "no tool"}}], "usage": usage})
         action = PostMessage(text="First post") if len(requests) == 1 else scripted_player(view)
-        name, arguments = tool_reply(action)
+        name, arguments = tool_reply(action, view.player_names)
         tool_call = {"type": "function", "function": {"name": name, "arguments": json.dumps(arguments)}}
         return httpx.Response(200, json={"choices": [{"message": {"tool_calls": [tool_call]}}], "usage": usage})
 
@@ -207,8 +207,8 @@ def test_cli_one_llm_seat_with_compatible_endpoint(monkeypatch, tmp_path, capsys
 def test_lineup_requests_match_each_seats_exact_view(monkeypatch, tmp_path, all_llm, provider):
     seats = list(range(1, 8)) if all_llm else [1, 3, 4]
     flags = ["--all-llm"] if all_llm else [part for seat in seats for part in ("--llm-seat", str(seat))]
-    _, replay = run_scripted(seed=42)
-    game = Game(7, seed=42)
+    _, replay = run_scripted(seed=42, cast_seed=17)
+    game = replay.new_game()
     expected = []
     for step in replay.actions:
         if step.seat in seats:
@@ -221,7 +221,7 @@ def test_lineup_requests_match_each_seats_exact_view(monkeypatch, tmp_path, all_
         view, action = next(views)
         payload = json.loads(request.content)
         decision = context.decision(view)
-        name, arguments = tool_reply(action)
+        name, arguments = tool_reply(action, view.player_names)
         if provider == "claude":
             assert request.url == "https://api.anthropic.com/v1/messages"
             assert request.headers["x-api-key"] == "test-claude-key"
@@ -259,7 +259,7 @@ def test_lineup_requests_match_each_seats_exact_view(monkeypatch, tmp_path, all_
     monkeypatch.setenv("OPENAI_MODEL", "test/model")
     monkeypatch.setenv("OPENAI_BASE_URL", "https://example.test/v1")
     provider_flags = [] if provider == "claude" else ["--provider", "openai"]
-    monkeypatch.setattr(sys, "argv", ["secret-bench", *flags, *provider_flags, "--full-history",
+    monkeypatch.setattr(sys, "argv", ["secret-bench", "--cast-seed", "17", *flags, *provider_flags, "--full-history",
                                      "--output-dir", str(tmp_path), "--context-dir", str(ROOT)])
     main()
     assert next(views, None) is None
@@ -378,7 +378,7 @@ def test_claude_adaptive_thinking_logs_usage_without_recording_content(monkeypat
 
 
 def test_action_limit_keeps_partial_public_stream_and_replay(monkeypatch, tmp_path):
-    monkeypatch.setattr(sys, "argv", ["secret-bench", "--max-actions", "8", "--output-dir", str(tmp_path)])
+    monkeypatch.setattr(sys, "argv", ["secret-bench", "--cast-seed", "17", "--max-actions", "8", "--output-dir", str(tmp_path)])
     with pytest.raises(SystemExit, match="did not finish within 8 actions"):
         main()
     replay = Replay.model_validate_json((tmp_path / "replay.private.json").read_text())
@@ -392,7 +392,7 @@ def test_action_limit_keeps_partial_public_stream_and_replay(monkeypatch, tmp_pa
     monkeypatch.setattr(sys, "argv", ["secret-bench", "--resume", str(tmp_path / "replay.private.json"),
                                      "--output-dir", str(resumed)])
     main()
-    expected_board, expected_replay = run_scripted(seed=42)
+    expected_board, expected_replay = run_scripted(seed=42, cast_seed=17)
     assert Replay.model_validate_json((resumed / "replay.private.json").read_text()) == expected_replay
     resumed_events = [json.loads(line) for line in (resumed / "public-events.jsonl").read_text().splitlines()]
     assert resumed_events == expected_board.model_dump(mode="json")["events"]

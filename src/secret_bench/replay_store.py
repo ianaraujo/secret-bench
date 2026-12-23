@@ -81,8 +81,8 @@ def build_frames(replay: Replay, files: Mapping[str, bytes]) -> Iterator[dict]:
     header = _header(files)
     named = replay.version >= 2 or header.get("player_references") == "names"
     roster = [{"seat": item.seat, "character": {
-        "name": game.player_names[item.seat - 1] if named else item.character.name,
-        "role": item.character.role,
+        "name": game.player_names[item.seat - 1],
+        "role": item.role,
     }} for item in game.private_roster]
     yield {"board": game.board.model_dump(mode="json", exclude={"events"}),
            "events": [], "decision": None, "private_roster": roster}
@@ -96,7 +96,13 @@ def build_frames(replay: Replay, files: Mapping[str, bytes]) -> Iterator[dict]:
             view["public_election_facts"] = public_election_facts(observation)
         event_count = len(game.board.events)
         game.apply(record.seat, record.action)
+        # Peek is a private outcome, separate from the pre-decision evidence.
+        outcome = {}
+        if record.action.kind == "peek_policies":
+            seen = game.observe(record.seat).private_history[-1]
+            outcome["private_peek"] = seen.model_dump(mode="json")["policies"]
         yield {
+            **outcome,
             "board": game.board.model_dump(mode="json", exclude={"events"}),
             "events": [event.model_dump(mode="json") for event in game.board.events[event_count:]],
             "decision": {

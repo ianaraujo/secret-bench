@@ -10,7 +10,6 @@ from secret_bench.agents import LLMPlayer, PromptContext
 from secret_bench.board import PublicMessage
 from secret_bench.engine import Game, PoliciesSeen
 from secret_bench.player_names import named_references
-from secret_bench.roles import PUBLIC_NAMES
 from secret_bench.scripted import Replay, run_scripted
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -141,7 +140,7 @@ def test_mixed_claude_models_route_and_price_each_seat(monkeypatch, tmp_path):
     with pytest.raises(SystemExit, match="did not finish within 8 actions"):
         main()
     assert dict(requests) == {player: "claude-sonnet-4-6" if index == 0 else "claude-haiku-5-5"
-                              for index, player in enumerate(PUBLIC_NAMES[:7])}
+                              for index, player in enumerate(json.loads((tmp_path / "replay.private.json").read_text())["public_names"])}
     report = json.loads((tmp_path / "llm-cost.json").read_text())
     assert report["by_seat"]["1"]["estimated_cost_usd"] == pytest.approx(0.0153)
     assert report["by_seat"]["2"]["estimated_cost_usd"] == pytest.approx(0.00051)

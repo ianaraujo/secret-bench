@@ -18,6 +18,19 @@ ssh -N -L 8765:127.0.0.1:8765 user@your-vps
 
 Keep that window open and visit <http://127.0.0.1:8765/> on Windows. If local port 8765 is busy, change the first `8765` in the SSH command to `8766` and open port 8766 in the browser URL instead. No VPS firewall changes are needed.
 
+For offline examples of the election tracker, chaos, and both veto outcomes, run these commands and select the archived matches in the viewer.
+
+```sh
+uv run python scripts/chaos_demo.py
+uv run python scripts/veto_demo.py
+```
+
+## Public characters
+
+Each new match samples 5–10 distinct public names from the full cast of ten. Each name has a fixed portrait. The lineup is saved in the private replay, so resuming or viewing it keeps the original seats. Older replays keep their original positional names.
+
+Use `--cast-seed 123` with `--seed 42` to repeat both the public lineup and game setup. With no cast seed, the lineup changes independently of the game seed. Omit `--cast-seed` when resuming.
+
 ## Run a scripted match
 
 ```sh
@@ -45,12 +58,12 @@ The default is Claude Haiku 5.5 through the native Messages API: `low` effort, t
 
 ### Paired discussion experiment
 
-Try `--discussion-schedule current` (full sweeps) versus `--discussion-schedule short-reply` with the same seed and fresh output directories. Short windows give four initial turns, rotating who gets a turn while retaining the relevant candidate or both officeholders. A post may invite an eligible player by name to reply. At most two replies are added, no player can be invited twice, and a pending executive power is discussed in the post-policy window. Core gameplay and hidden-information rules are unchanged. Replays preserve their schedule on resume.
+Try `--discussion-schedule current` (full sweeps) versus `--discussion-schedule short-reply` with the same game and cast seeds and fresh output directories. Short windows give four initial turns, rotating who gets a turn while retaining the relevant candidate or both officeholders. A post may invite an eligible player by name to reply. At most two replies are added, no player can be invited twice, and a pending executive power is discussed in the post-policy window. Core gameplay and hidden-information rules are unchanged. Replays preserve their schedule on resume.
 
 ```sh
 for seed in 42 73; do
   for schedule in current short-reply; do
-    uv run --env-file .env secret-bench --players 7 --seed "$seed" --all-llm \
+    uv run --env-file .env secret-bench --players 7 --seed "$seed" --cast-seed 17 --all-llm \
       --thinking --reasoning-effort medium --retry-low-effort --strict-discussion \
       --public-briefing --discussion-schedule "$schedule" --prompt-cache \
       --max-completion-tokens 8192 --request-timeout 120 --max-cost-usd 1 \
@@ -88,7 +101,7 @@ Its timeline contains only public events: discussion posts, nominations, simulta
 
 `Board.events` is the complete, append-only public memory. The harness sends a fresh, seat-scoped board on every decision, not old snapshots or provider chat history. The optional discussion cutoff only removes older posts from the agent-facing copy, applies the same rule to every seat, and is logged. Structured events and the canonical board are never trimmed.
 
-Roles, faction-linked character names, hidden Policies, pending ballots, investigation results, the seed, and the full replay are not board fields. The engine owns transitions, controls when public events are emitted, and builds seat-specific observations separately. See [Rules](RULES.md) and [match-start context](prompts/README.md).
+Roles, hidden Policies, pending ballots, investigation results, the seed, and the full replay are not board fields. The engine owns transitions, controls when public events are emitted, and builds seat-specific observations separately. See [Rules](RULES.md) and [match-start context](prompts/README.md).
 
 ```python
 from secret_bench.board import Board
