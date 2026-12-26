@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Iterator, Mapping
 
 from ..agents import public_election_facts
+from ..briefing import voice
 from ..player_names import named_references
 from ..scripted import Replay
 
@@ -93,7 +94,10 @@ def build_frames(replay: Replay, files: Mapping[str, bytes]) -> Iterator[dict]:
         view = observation.model_dump(mode="json", exclude={"board", "player_names"})
         named_evidence = replay.version >= 2 or (named and step > header.get("resumed_after_actions", 0))
         if header.get("public_briefing") and step > header.get("resumed_after_actions", 0):
-            view["public_election_facts"] = public_election_facts(observation)
+            view["public_election_facts"] = public_election_facts(observation, ledger=header.get("ledger", False))
+        if (header.get("voice_seed") is not None and observation.can_post_message
+                and record.seat in header["llm_seats"] and step > header.get("resumed_after_actions", 0)):
+            view["voice"] = voice(header["voice_seed"], record.seat)
         event_count = len(game.board.events)
         game.apply(record.seat, record.action)
         # Peek is a private outcome, separate from the pre-decision evidence.

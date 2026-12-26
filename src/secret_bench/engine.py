@@ -18,7 +18,8 @@ from .board import (
 )
 from .roles import PUBLIC_NAMES, Role, SeatAssignment, assign_roles, draw_names
 
-DiscussionSchedule = Literal["current", "short-reply"]
+DiscussionSchedule = Literal["current", "short-reply", "open"]
+_OPEN_EXTRA_TURNS = 2
 _SHORT_BASE_TURNS = 4
 _SHORT_REPLY_TURNS = 2
 
@@ -72,6 +73,9 @@ class Observation(BaseModel):
     can_post_message: bool = False
     eligible_replies: tuple[SeatId, ...] = Field(default=(), exclude_if=lambda value: not value)
     reply_requested_by: SeatId | None = Field(default=None, exclude_if=lambda value: value is None)
+    next_president: SeatId | None = Field(default=None, exclude_if=lambda value: value is None)
+    eligible_nominees: tuple[SeatId, ...] = Field(default=(), exclude_if=lambda value: not value)
+    remaining_speakers: tuple[SeatId, ...] = Field(default=(), exclude_if=lambda value: not value)
 
 
 class IllegalAction(ValueError):
@@ -104,6 +108,8 @@ class Game:
         self._stage = ActionStage.NOMINATION
         self._speakers: deque[int] = deque()
         self._invited: dict[int, int] = {}
+        self._extra_speakers: set[int] = set()
+        self._last_opener: int | None = None
         if opening_discussion:
             self._discuss(ActionStage.NOMINATION_DISCUSSION, self.board.living_seats)
 
@@ -151,6 +157,10 @@ class Game:
             ActionStage.PRESIDENT_DISCARD, ActionStage.CHANCELLOR_CHOICE,
             ActionStage.CHANCELLOR_ENACT_AFTER_DENIAL,
         ) else ()
+        open_turn = acting and self._discussion_schedule == "open" and self._can_post_message()
+        preview = (open_turn and self.stage is ActionStage.POST_POLICY_DISCUSSION
+                   and self.board.pending_power is None)
+        next_president = self._next_president() if preview else None
         return Observation(
             board=self.board, player_names=self.player_names, seat=seat, role=role, known_roles=known,
             private_history=tuple(self._private[seat]), policy_hand=tuple(hand),
@@ -159,17 +169,30 @@ class Game:
             can_post_message=acting and self._can_post_message(),
             eligible_replies=self._eligible_replies(seat) if acting else (),
             reply_requested_by=self._invited.get(seat) if acting and self._can_post_message() else None,
+            remaining_speakers=tuple(self._speakers)[1:] if open_turn else (),
+            next_president=next_president,
+            eligible_nominees=self._nominees(next_president) if next_president is not None else (),
         )
 
     def _can_post_message(self) -> bool:
         return PostMessage in action_types_for_stage(self._stage, pending_power=self.board.pending_power)
 
     def _eligible_replies(self, seat: int) -> tuple[int, ...]:
+        if self._discussion_schedule == "open" and self._can_post_message():
+            if seat in self._invited:  # A priority reply cannot start a chain.
+                return ()
+            return tuple(target for target in self.board.living_seats
+                         if target != seat and target not in self._extra_speakers
+                         and (target in self._speakers or len(self._extra_speakers) < _OPEN_EXTRA_TURNS))
         if (self._discussion_schedule != "short-reply" or not self._can_post_message()
                 or len(self._invited) >= _SHORT_REPLY_TURNS):
             return ()
         return tuple(target for target in self.board.living_seats
                      if target != seat and target not in self._speakers and target not in self._invited)
+
+    def _nominees(self, president: int) -> tuple[int, ...]:
+        limited = self.board.term_limited_seats
+        return tuple(target for target in self.board.living_seats if target != president and target not in limited)
 
     def _legal_actions(self, seat: int) -> tuple[Action, ...]:
         options: list[Action] = []
@@ -180,8 +203,7 @@ class Game:
             if kind is PassDiscussion:
                 options.append(PassDiscussion())
             elif kind is Nominate:
-                options.extend(Nominate(chancellor=target) for target in living
-                               if target != seat and target not in self.board.term_limited_seats)
+                options.extend(Nominate(chancellor=target) for target in self._nominees(seat))
             elif kind is Vote:
                 options.extend((Vote(yes=True), Vote(yes=False)))
             elif kind is DiscardPolicy:
@@ -217,10 +239,19 @@ class Game:
                     raise IllegalAction("Reply target is not available in this discussion window")
                 phase = self.board.phase
                 assert phase in (Phase.NOMINATION, Phase.VOTING, Phase.POST_POLICY_DISCUSSION, Phase.EXECUTIVE)
-                self._update(PublicMessage(round_number=self._round, phase=phase, author=seat, text=text))
+                priority = self._discussion_schedule == "open"
+                self._update(PublicMessage(round_number=self._round, phase=phase, author=seat, text=text,
+                                           reply_from=reply_from if priority else None))
                 if reply_from is not None:
                     self._invited[reply_from] = seat
-                    self._speakers.append(reply_from)
+                    if priority:
+                        if reply_from in self._speakers:
+                            self._speakers.remove(reply_from)
+                        else:
+                            self._extra_speakers.add(reply_from)
+                        self._speakers.insert(1, reply_from)
+                    else:
+                        self._speakers.append(reply_from)
                 self._advance_discussion()
             case PassDiscussion():
                 self._advance_discussion()
@@ -295,7 +326,15 @@ class Game:
     def _discuss(self, stage: ActionStage, speakers: tuple[int, ...]) -> None:
         self._stage = stage
         self._invited.clear()
-        if self._discussion_schedule == "short-reply":
+        if self._discussion_schedule == "open":
+            self._extra_speakers.clear()
+            living = self.board.living_seats
+            anchor = self._last_opener or self.board.presidential_candidate
+            opener = self._after(anchor)
+            self._last_opener = opener
+            offset = living.index(opener)
+            speakers = living[offset:] + living[:offset]
+        elif self._discussion_schedule == "short-reply":
             living = self.board.living_seats
             offset = (self._round - 1) % len(living)
             rotation = living[offset:] + living[:offset]
@@ -320,10 +359,10 @@ class Game:
                 self._stage = ActionStage.VOTING
             case ActionStage.POST_POLICY_DISCUSSION:
                 if self.board.pending_power is None:
-                    self._next_round()
+                    self._next_round(already_discussed=self._discussion_schedule == "open")
                 else:
                     self._update(phase=Phase.EXECUTIVE)
-                    if self._discussion_schedule == "short-reply":
+                    if self._discussion_schedule in ("short-reply", "open"):
                         self._stage = ActionStage.EXECUTIVE_ACTION
                     else:
                         self._discuss(ActionStage.EXECUTIVE_DISCUSSION, self.board.living_seats)
@@ -399,20 +438,24 @@ class Game:
         assert power is not None
         self._update(ExecutiveActionTaken(round_number=self._round, power=power, president=president, target=target))
 
-    def _next_round(self, *, special_candidate: int | None = None) -> None:
-        caller = None
-        if special_candidate is not None:
-            caller = self.board.presidential_candidate
-            candidate = special_candidate
-        else:
-            anchor = self.board.special_election_called_by or self.board.presidential_candidate
-            rotation = self.board.rotation
-            index = rotation.index(anchor) + 1
-            candidate = next(seat for seat in rotation[index:] + rotation[:index] if seat in self.board.living_seats)
+    def _after(self, anchor: int) -> int:
+        rotation = self.board.rotation
+        index = rotation.index(anchor) + 1
+        return next(seat for seat in rotation[index:] + rotation[:index] if seat in self.board.living_seats)
+
+    def _next_president(self) -> int:
+        return self._after(self.board.special_election_called_by or self.board.presidential_candidate)
+
+    def _next_round(self, *, special_candidate: int | None = None, already_discussed: bool = False) -> None:
+        caller = self.board.presidential_candidate if special_candidate is not None else None
+        candidate = special_candidate or self._next_president()
         self._update(round_number=self._round + 1, phase=Phase.NOMINATION,
                      presidential_candidate=candidate, chancellor_candidate=None,
                      special_election_called_by=caller, pending_power=None)
-        self._discuss(ActionStage.NOMINATION_DISCUSSION, self.board.living_seats)
+        if already_discussed:
+            self._stage = ActionStage.NOMINATION
+        else:
+            self._discuss(ActionStage.NOMINATION_DISCUSSION, self.board.living_seats)
 
     def _finish(self, reason: WinReason, *, hitler: int | None = None) -> None:
         self._update(phase=Phase.FINISHED, pending_power=None, result=GameResult(reason=reason, revealed_hitler=hitler))

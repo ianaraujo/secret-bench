@@ -2,11 +2,12 @@
 
 from dataclasses import dataclass
 import json
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 
 from ..agents import Completion, Decision, ProviderError, ToolCall, Usage
+from .claude_cache import cache_prefix
 
 DEFAULT_MODEL = "claude-haiku-5-5"
 DEFAULT_MAX_TOKENS = 768
@@ -24,6 +25,7 @@ class ClaudeCompatible:
     retry_effort: str | None = None
     strict_discussion: bool = False
     force_discussion_on_final_retry: bool = False
+    reserve_request: Callable[[int, int], None] | None = None
 
     def complete(self, decision: Decision) -> Completion:
         content = [{"type": "text", "text": decision.observation}]
@@ -49,10 +51,11 @@ class ClaudeCompatible:
             # Forcing the tool can suppress adaptive thinking, so keep it to the final recovery attempt.
             payload["tool_choice"].update(type="tool", name="discuss")
         if self.prompt_cache:
-            payload["system"] = [{"type": "text", "text": decision.system,
-                                  "cache_control": {"type": "ephemeral"}}]
+            cache_prefix(payload, decision)
         if effort is not None:
             payload["output_config"] = {"effort": effort}
+        if self.reserve_request is not None:
+            self.reserve_request(len(json.dumps(payload).encode()), self.max_tokens)
         try:
             response = self.client.post("messages", headers={"anthropic-version": "2023-06-01"}, json=payload)
             response.raise_for_status()

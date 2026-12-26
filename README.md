@@ -58,6 +58,12 @@ The default is Claude Haiku 5.5 through the native Messages API: `low` effort, t
 
 ### Paired discussion experiment
 
+Use `--discussion-schedule open` for one debate per decision (replay v4). There is a single post-policy debate about the outgoing pair and either the next nomination or the pending power. With no power, the engine previews the incoming President and eligible Chancellors and goes directly to nomination afterward. After a power, failed election, approved veto or chaos, survivors discuss nominations with the updated board. The first nomination is immediate. Every nomination opens a fresh debate before sealed voting. No discussion occurs during legislation.
+
+Open debates rotate the first speaker and give every living player one opportunity, without reserved officer turns. `reply_from` brings a waiting speaker forward or grants an immediate extra opportunity to someone who already spoke or passed (two extras per debate, at most one per player). Priority replies cannot invite another reply. An arrow in the transcript marks an invitation, not a guarantee of an answer. The model sees the live exchange separately from older messages; the same history cutoff applies. Use the default two rounds or more to keep the previous round's post-policy discussion available at nomination.
+
+To experiment without playing a match, run `uv run --env-file .env python scripts/probe_window.py REPLAY.private.json NEW.private.jsonl 2 post_policy_discussion` (or e.g. `9 government_discussion`). This makes billable Haiku calls for just one window. It restores a trusted prefix, switches schedules just before the triggering action and stops before the next binding move. Only windows triggered by a non-discussion action are supported. When switching from a legacy replay the first open window starts after the current President, not at a hypothetical opener from a different history. Keep the output private. Use `--schedule current` for a full-sweep comparison.
+
 Try `--discussion-schedule current` (full sweeps) versus `--discussion-schedule short-reply` with the same game and cast seeds and fresh output directories. Short windows give four initial turns, rotating who gets a turn while retaining the relevant candidate or both officeholders. A post may invite an eligible player by name to reply. At most two replies are added, no player can be invited twice, and a pending executive power is discussed in the post-policy window. Core gameplay and hidden-information rules are unchanged. Replays preserve their schedule on resume.
 
 ```sh
@@ -80,6 +86,26 @@ Stable prompts let compatible providers reuse cached prefixes automatically. Cac
 
 To continue a saved partial match, pass `--resume runs/llm/replay.private.json` along with the same lineup and model/prompt settings and a new `--output-dir`. The seed and player count come from the replay. `--max-actions` counts both earlier and new actions. The new public stream and replay include the full match prefix; the new LLM attempt log covers only the continuation.
 
+### Verified records, private check-ins and speaking styles
+
+These harness options are independent. To reproduce the setup of the seven-seat notebook evaluation (new directory required):
+
+```bash
+uv run --env-file .env secret-bench --players 7 --all-llm --seed 42 --cast-seed 28 \
+  --model claude-haiku-5-5 --thinking --reasoning-effort low --discussion-schedule open \
+  --strict-discussion --retry-low-effort --force-discussion-on-final-retry \
+  --max-attempts 4 --request-timeout 120 --max-cost-usd 1.50 \
+  --public-briefing --notebook --voice-seed 37 --output-dir runs/notebook-example
+```
+
+- `--public-briefing` builds a record from public events up to the current decision. It shows who nominated whom, ballots only after simultaneous reveal, vetoes, policy sources, public Hitler checks and power targets. It never verifies a chat claim, discloses a hand or publishes an investigation result. The current status is restated after the live chat.
+- `--notebook` adds one **billable** private check-in for each living LLM seat just before its ballot. This separate request can only call `record_note`, not cast a vote or post. It records a nonbinding lean, confidence, any self-reported shift attributed to a speaker in the current slate debate, a table read, a claim or commitment worth carrying forward, and a plan. That seat sees its two latest entries, including the new one when actually voting. Earlier information persists only if carried forward or present elsewhere in its observation. The interview is an intervention that may anchor a vote, not a transcript of internal reasoning or proof of persuasion.
+- `--voice-seed N` assigns distinct, repeatable phrasing cues to seats, independent of game and cast seeds. It also asks speakers to challenge specific inconsistencies and skip agreement speeches. Only discussion turns get these instructions. No sampling parameters change. Rotate voice seeds across replicated matches to avoid confounding voice with faction or position.
+
+The private replay contains every completed interview. **Do not distribute it as a public transcript.** The public board and events contain no notebook entries. In the trusted local viewer, select a player in Inspector after a vote and expand **Private notebook** in Omniscient or that player's POV. The viewer requests those reports separately, through the selected vote. This is not an access-control boundary. `--resume` restores notes automatically and reuses any completed check-in if its ballot had not yet been saved. Repeat the other CLI settings on resume. Interview retries and costs appear as `interview` in the same logs and use the same limits as game actions.
+
+For an unaugmented comparison keep the game, cast and provider settings fixed and omit the three optional flags. Vary one option at a time in follow-up runs. Equal seeds do not make model responses deterministic or keep later decisions identical.
+
 ### Discussion tool
 
 During each speaking opportunity, the harness offers only `discuss`: a nonempty `text` posts publicly, and `text: ""` passes. Outside discussion, the tool is unavailable. The engine still records the same post and pass actions, so existing replays remain readable. To probe Haiku on saved speaking turns, use `uv run --env-file .env python scripts/probe_discussion.py REPLAY.private.json PROBE.private.jsonl` and keep the output private.
@@ -90,8 +116,17 @@ The OpenAI-compatible adapter remains available explicitly with `--provider open
 
 - By default, seats get structured public events, their own private record, and discussion posts from the current and previous round. Adjust with `--discussion-rounds N` or restore the entire transcript with `--full-history`. The canonical board and replay always keep every event. Each attempt logs the discussion cutoff and how many posts were omitted.
 - If discussion is closed and only one concrete action is legal (for example, Policy Peek), the harness applies it without a provider call. `llm-forced.jsonl` records these decisions separately from `llm-attempts.jsonl`.
-- `--prompt-cache` marks Claude's static system prefix for five-minute caching (cache writes are billed), or supplies a stable OpenAI cache routing key. OpenAI can cache automatically without this flag. Both still require matching prefixes; changing legal tools can limit reuse. Neither keeps a provider conversation or caches the dynamic seat observation explicitly.
-- `llm-cost.json` reports tokens, cache reads/writes, and estimated USD by stage and for retries. USD estimates cover the official APIs for `claude-haiku-5-5`, `claude-sonnet-4-6`, and `gpt-5.4-nano`; other endpoints/models still report tokens. `--max-cost-usd N` stops **before the next provider call**, including retries, after reported estimated cost reaches the limit. One billable call can take the estimate over the limit, and missing provider usage is counted but not priced. On resume, the budget applies to the new segment only.
+- `--prompt-cache` marks five-minute Claude cache breakpoints (writes are billed). Discussion, interview and voting calls share the common system instructions and the public board across seats, then append live posts as separate blocks. The role briefing, seat-specific observation, legal name lists and notebook follow the last shared breakpoint. Claude hashes tools before system text, so changing reply and influence name lists are provided as exact `allowed_arguments` with validation in Python rather than changing the provider's schema on every turn. Other decisions use system caching only. OpenAI gets a stable cache routing key and may cache automatically without this flag. Neither adapter maintains a provider conversation.
+- `llm-cost.json` reports tokens, cache reads/writes, and estimated USD by stage and for retries. USD estimates cover the official APIs for `claude-opus-5-6`, `claude-haiku-5-5`, `claude-sonnet-4-6`, and `gpt-5.4-nano`; other endpoints/models still report tokens. `--max-cost-usd N` stops **before the next provider call**, including retries, after reported estimated cost reaches the limit. For most models one call can take the estimate over the limit, and missing usage is counted but not priced. Opus 5.6 additionally reserves the full output cap and a conservative input allowance at the cache-write rate before each request. For missing usage the reserve is retained for the rest of that run. This is a local cost estimate, not a provider billing guarantee. On resume, specify only the remaining budget; the limit applies to the new segment.
+
+Opus 5.6 requires `--thinking` and defaults to medium effort, 8,192 output tokens (including adaptive thinking) and a 300-second HTTP timeout. Example for a single seven-seat run:
+
+```bash
+uv run --env-file .env secret-bench --players 7 --all-llm --seed 42 --cast-seed 28 \
+  --model claude-opus-5-6 --thinking --reasoning-effort medium --discussion-schedule open \
+  --strict-discussion --public-briefing --notebook --voice-seed 37 --prompt-cache \
+  --max-attempts 4 --max-cost-usd 20 --output-dir runs/opus-medium-example
+```
 
 ## Board
 
@@ -128,6 +163,6 @@ public_observation = board.model_dump(mode="json")
 
 `action_types_for_stage()` selects the applicable schemas. The engine narrows those to legal choices for each seat and rejects actions outside that set. Hand indices are zero-based positions in the acting seat's private hand; an enacted Policy is public, not the index or the other options. Setup, ballot reveals, chaos, Hitler checks, and advancing the rotation are automatic, not player actions.
 
-Discussion gives each living seat one post or pass in seat order. Post-Policy discussion instead starts with the President and Chancellor, continues through the other living seats in order, and ends with a reply opportunity for each officeholder. Discussion is never available during legislation.
+The default `current` schedule gives each living seat one post or pass in seat order. Post-Policy discussion instead starts with the President and Chancellor, continues through the other living seats in order, and ends with a reply opportunity for each officeholder. Discussion is never available during legislation.
 
 Run tests with `uv run pytest`.

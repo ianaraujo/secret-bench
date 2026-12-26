@@ -25,6 +25,17 @@ function presentationFrames(frames) {
     const previous = result.at(-1);
     const record = frame.decision?.record;
     const kind = record?.action.kind;
+    // Keep the outgoing offices through the last post, even when that action
+    // advances the board. The engine only previews a settled succession.
+    const nextPresident = frame.decision?.evidence.next_president;
+    if (nextPresident && previous?.board.phase === "post_policy_discussion") {
+      const debate = {
+        nextPresident,
+        president: previous.board.presidential_candidate,
+        chancellor: previous.board.chancellor_candidate,
+      };
+      previous.policyDebate = frame.policyDebate = debate;
+    }
     // A veto response has no policy_hand of its own. Retain the request's
     // hand and offices for presentation without altering either observation.
     const veto = vetoEvent(frame);
@@ -75,7 +86,8 @@ function transcript(index){
       const item=node("button",null,(e.kind==="message"?"post":"event")+(i===index?" current":""));
       item.onclick=()=>jump(i);
       if(e.kind==="message"){
-        item.append(portrait(e.author),node("strong",publicName(e.author)),node("small","#"+i));
+        const to = e.reply_from ? " → "+publicName(e.reply_from) : "";
+        item.append(portrait(e.author),node("strong",publicName(e.author)+to),node("small","#"+i));
         const p=node("p");
         for(const word of e.text.split(/(\b\w+\b)/))p.append([...roster.values()].some(c=>c.name===word)?node("mark",word):word);
         item.append(p);

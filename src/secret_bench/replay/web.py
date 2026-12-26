@@ -11,6 +11,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from ..notebook import Entry
 from ..roles import PUBLIC_NAMES
 from .store import connect, default_database
 
@@ -61,15 +62,36 @@ def create_app(database: Path) -> FastAPI:
         with closing(connect(database, read_only=True)) as db:
             return [dict(row) for row in db.execute("SELECT * FROM matches ORDER BY id DESC")]
 
+    def notebook(db, match_id: int) -> list[Entry]:
+        artifact = db.execute(
+            "SELECT content FROM artifacts WHERE match_id = ? AND path = 'replay.private.json'", (match_id,),
+        ).fetchone()
+        if artifact is None:
+            return []
+        return [Entry.model_validate(item) for item in (json.loads(artifact["content"]).get("notebook") or ())]
+
+    @app.get("/api/matches/{match_id}/notebook/{seat}")
+    def private_notes(match_id: int, seat: int, through_round: int):
+        # Trusted local viewer only. Don't send other seats' notes, future entries,
+        # or reports in the general match payload.
+        with closing(connect(database, read_only=True)) as db:
+            return [entry for entry in notebook(db, match_id)
+                    if entry.seat == seat and entry.round_number <= through_round]
+
     @app.get("/api/matches/{match_id}")
     def match(match_id: int):
         with closing(connect(database, read_only=True)) as db:
             row = db.execute("SELECT * FROM matches WHERE id = ?", (match_id,)).fetchone()
             if row is None:
                 raise HTTPException(status_code=404, detail="Match not found")
+            note_keys = {(entry.seat, entry.round_number) for entry in notebook(db, match_id)}
             frames = [json.loads(frame["payload"]) for frame in db.execute(
                 "SELECT payload FROM frames WHERE match_id = ? ORDER BY step", (match_id,),
             )]
+        for frame in frames[1:]:
+            record = frame["decision"]["record"]
+            if record["action"]["kind"] == "vote" and (record["seat"], record["round_number"]) in note_keys:
+                frame["has_note"] = True
         roster = frames[0].pop("private_roster")
         # Early archives stored role-linked aliases. Replace the entire lineup
         # together because some old names overlap with the public cast.

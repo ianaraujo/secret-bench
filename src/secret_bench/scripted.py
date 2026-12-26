@@ -3,7 +3,7 @@
 from collections.abc import Callable, Mapping
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from .actions import (
     Action, ActionStage, CallSpecialElection, DiscardPolicy, EnactPolicy, ExecutePlayer,
@@ -11,6 +11,7 @@ from .actions import (
 )
 from .board import Board, BoardEvent, Phase, Policy, PublicMessage, RoundNumber, SeatId
 from .engine import DiscussionSchedule, Game, Observation, PoliciesSeen
+from .notebook import Entry
 from .roles import PUBLIC_NAMES, Role, draw_names
 
 Player = Callable[[Observation], Action]
@@ -33,14 +34,18 @@ class Replay(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
     # V1 opened with discussion, V2 starts with a nomination, V3 uses short reply windows.
-    version: Literal[1, 2, 3] = 1
+    # V4 merges policy review with the next decision and prioritizes direct replies.
+    version: Literal[1, 2, 3, 4] = 1
     player_count: int
     seed: int
     actions: tuple[ActionRecord, ...]
     public_names: tuple[str, ...] | None = None
+    notebook: tuple[Entry, ...] | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @property
     def discussion_schedule(self) -> DiscussionSchedule:
+        if self.version == 4:
+            return "open"
         return "short-reply" if self.version == 3 else "current"
 
     def new_game(self) -> Game:
@@ -123,7 +128,8 @@ def run_scripted(
         raise ValueError("Resume replay must match the player count and seed")
     if resume is not None and discussion_schedule not in (None, resume.discussion_schedule):
         raise ValueError("Resume replay must keep its discussion schedule")
-    version = resume.version if resume is not None else 3 if discussion_schedule == "short-reply" else 2
+    version = resume.version if resume is not None else {"current": 2, "short-reply": 3, "open": 4}[
+        discussion_schedule or "current"]
     if resume is not None and cast_seed is not None:
         raise ValueError("A resumed game keeps its original cast")
     names = resume.public_names if resume is not None else draw_names(player_count, cast_seed)
@@ -141,7 +147,8 @@ def run_scripted(
 
     def replay() -> Replay:
         return Replay(version=version, player_count=player_count,
-                      seed=seed, actions=tuple(records), public_names=names)
+                      seed=seed, actions=tuple(records), public_names=names,
+                      notebook=resume.notebook if resume is not None else None)
 
     while game.board.result is None:
         if len(records) >= max_actions:

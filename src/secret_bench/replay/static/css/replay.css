@@ -113,6 +113,9 @@ h2{font:600 clamp(19px,1.8vw,32px) Georgia;margin:7px 0 0}
 .paper.picked b{background:#f1bc59;color:#181814;border-color:#31271c;transform:rotate(-4deg)}
 
 .office.president{background:#efba5b;color:#251b0b;border:3px double #493014;padding:2px 7px}
+.office.next-president{background:#123c36;color:#ffdc93;border:1px solid #efba5b;letter-spacing:.06em;white-space:nowrap;transform:rotate(-3deg)}
+.player .portrait:has(.next-president){position:relative}
+.player .portrait .office.next-president{top:auto;bottom:0;left:50%;translate:-50% 0;z-index:1}
 .office.chancellor{background:#192227;color:#fff0ce;border:1px solid #edd5a7;transform:rotate(4deg);border-radius:8px 2px}
 .tile:hover,.tile:focus-visible,.track strong:hover,.track strong:focus-visible{outline:2px solid #ffefbc;outline-offset:1px;color:#111;cursor:help}
 .track strong{cursor:help}

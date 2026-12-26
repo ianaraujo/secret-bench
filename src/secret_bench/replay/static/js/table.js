@@ -281,7 +281,7 @@ function table(f, step, inspect) {
   const b=f.board,r=f.decision?.record;
   const executive = executiveEvent(f);
   const failed = f.events.find(e=>e.ballots && !e.elected);
-  const president = f.chaos ? null : f.vetoView?.president ?? executive?.president ?? failed?.government.president ?? b.presidential_candidate;
+  const president = f.chaos ? null : f.policyDebate?.president ?? f.vetoView?.president ?? executive?.president ?? failed?.government.president ?? b.presidential_candidate;
   const frameActor = f.delivery?.seat ?? (r?.action.policy_index != null ? r.seat : null);
   const election=f.events.find(e=>e.ballots);
   const known=new Map();
@@ -291,7 +291,7 @@ function table(f, step, inspect) {
   $("players").replaceChildren();
   b.rotation.forEach((id,i)=>{
     const role=allowed(id)?roster.get(id)?.role:known.get(publicName(id));
-    const office=!b.living_seats.includes(id)?"Executed":president===id?"President":!executive && (f.vetoView?.chancellor ?? failed?.government.chancellor ?? b.chancellor_candidate)===id?"Chancellor":"";
+    const office=!b.living_seats.includes(id)?"Executed":president===id?"President":!executive && (f.policyDebate?.chancellor ?? f.vetoView?.chancellor ?? failed?.government.chancellor ?? b.chancellor_candidate)===id?"Chancellor":"";
     const vote=election?.ballots.find(v=>v.seat===id);
     const active=f.chaos ? false : frameActor != null ? frameActor===id : r ? !election && r.seat===id && (allowed(id)||f.events.some(e=>!e.ballots)||r.action.kind==="pass_discussion") : id===b.presidential_candidate;
     const speaking = f.events.some(e => e.kind === "message" && e.author === id);
@@ -315,6 +315,11 @@ function table(f, step, inspect) {
     el.append(face,node("strong",publicName(id)));
     if(role) el.append(node("small",role,"role "+role));
     if(office)el.append(node("b",office,"office "+office.toLowerCase()));
+    if(f.policyDebate?.nextPresident === publicName(id)) {
+      const sign = node("b", "Next President", "office next-president");
+      if (office) face.append(sign);
+      else el.append(sign);
+    }
     if(vote)el.append(node("em",vote.yes?"Ja!":"Nein!","ballot"+(vote.yes?"":" no")));
     el.onclick=()=>{inspect(id)};
     $("players").append(el);

@@ -46,9 +46,11 @@ def main() -> None:
     parser.add_argument("--context-dir", type=Path, default=Path.cwd(), help="Directory with RULES.md and prompts/")
     parser.add_argument("--prompt-style", choices=("original", "grounded"), default="grounded",
                         help="Use original prompts or add an explicit decision-facts header")
-    parser.add_argument("--discussion-schedule", choices=("current", "short-reply"),
-                        help="Use full sweeps (default) or short windows with named replies")
-    parser.add_argument("--public-briefing", action="store_true", help="Add compact verified election facts to observations")
+    parser.add_argument("--discussion-schedule", choices=("current", "short-reply", "open"),
+                        help="Full sweeps (default), short windows, or merged debates with immediate replies")
+    parser.add_argument("--public-briefing", action="store_true", help="Give agents a verified public election ledger")
+    parser.add_argument("--notebook", action="store_true", help="Interview each LLM before voting; retain its two latest notes")
+    parser.add_argument("--voice-seed", type=int, help="Assign reproducible discussion styles independently of roles")
     parser.add_argument("--strict-discussion", action="store_true", help="Constrain Claude discussion arguments to the tool schema")
     history = parser.add_mutually_exclusive_group()
     history.add_argument("--discussion-rounds", type=int, default=2,
@@ -60,7 +62,7 @@ def main() -> None:
                         help="Stop before the next provider call once reported estimated spend reaches this limit")
     parser.add_argument("--max-attempts", type=int, default=3, help="Maximum provider calls per decision")
     parser.add_argument("--max-actions", type=int, default=2000, help="Stop after this many accepted actions")
-    parser.add_argument("--request-timeout", type=float, default=60.0, help="Provider HTTP timeout in seconds")
+    parser.add_argument("--request-timeout", type=float, help="Provider timeout in seconds (60, or 300 for Opus 5.6)")
     parser.add_argument("--thinking", action="store_true", help="Enable adaptive thinking for Claude LLMs")
     parser.add_argument("--reasoning-effort", choices=("none", "minimal", "low", "medium", "high"),
                         help="Optional reasoning setting for models that support it")
@@ -108,6 +110,12 @@ def main() -> None:
         parser.error("--discussion-rounds must be positive")
     if args.max_cost_usd is not None and (not seats or not math.isfinite(args.max_cost_usd) or args.max_cost_usd <= 0):
         parser.error("--max-cost-usd requires LLM seats and a positive, finite amount")
+    if (args.notebook or args.voice_seed is not None) and not seats:
+        parser.error("--notebook and --voice-seed require LLM seats")
+    saved_notes = resume.notebook if resume is not None else None
+    notebooks = None
+    if args.notebook or saved_notes is not None:
+        notebooks = {seat: [e for e in (saved_notes or ()) if e.seat == seat] for seat in range(1, args.players + 1)}
     if args.strict_discussion and (not seats or args.provider != "claude"):
         parser.error("--strict-discussion requires Claude LLM seats")
     if args.force_discussion_on_final_retry and not args.retry_low_effort:
@@ -127,8 +135,13 @@ def main() -> None:
             key_var, default_host = "ANTHROPIC_API_KEY", "api.anthropic.com"
             if args.reasoning_effort in ("none", "minimal"):
                 parser.error("Claude uses low, medium, or high effort")
+            use_opus = "claude-opus-5-6" in {args.model, *model_overrides.values()}
+            if use_opus and not args.thinking:
+                parser.error("Claude Opus 5.6 requires --thinking (adaptive)")
             if args.max_completion_tokens is None:
-                args.max_completion_tokens = THINKING_MAX_TOKENS if args.thinking else DEFAULT_MAX_TOKENS
+                args.max_completion_tokens = 8192 if use_opus else THINKING_MAX_TOKENS if args.thinking else DEFAULT_MAX_TOKENS
+            if use_opus and args.request_timeout is None:
+                args.request_timeout = 300.0
         else:
             args.model = args.model or os.getenv("OPENAI_MODEL")
             args.base_url = args.base_url or os.getenv("OPENAI_BASE_URL") or "https://api.openai.com/v1"
@@ -137,6 +150,8 @@ def main() -> None:
                 parser.error("OpenAI LLM seats require --model or OPENAI_MODEL")
         if args.max_attempts < 1:
             parser.error("--max-attempts must be positive")
+        if args.request_timeout is None:
+            args.request_timeout = 60.0
         if not math.isfinite(args.request_timeout) or args.request_timeout <= 0:
             parser.error("--request-timeout must be a positive, finite number")
         if args.max_completion_tokens is not None and args.max_completion_tokens < 1:
@@ -157,7 +172,7 @@ def main() -> None:
         seat_models = {seat: model_overrides.get(seat, args.model) for seat in seats}
         model_efforts = {model: args.reasoning_effort or
                          (("medium" if args.thinking else "low")
-                          if args.provider == "claude" and model == DEFAULT_MODEL else None)
+                          if args.provider == "claude" and model in (DEFAULT_MODEL, "claude-opus-5-6") else None)
                          for model in set(seat_models.values()) | {args.model}}
         seat_pricing = {seat: official_pricing(url.host, args.provider, model)
                         for seat, model in model_overrides.items()}
@@ -168,7 +183,8 @@ def main() -> None:
         try:
             context = PromptContext.load(args.context_dir, style=args.prompt_style,
                                          discussion_rounds=None if args.full_history else args.discussion_rounds,
-                                         discussion_schedule=args.discussion_schedule, public_briefing=args.public_briefing)
+                                         discussion_schedule=args.discussion_schedule, public_briefing=args.public_briefing,
+                                         voice_seed=args.voice_seed)
         except OSError as exc:
             parser.error(f"Cannot load context from {args.context_dir}: {exc}")
 
@@ -190,6 +206,8 @@ def main() -> None:
                                       "llm_seats": seats, "seat_models": seat_models, "prompt_style": args.prompt_style,
                                       "discussion_format": "single-tool", "discussion_message_style": "body-only",
                                       "discussion_schedule": args.discussion_schedule, "public_briefing": args.public_briefing,
+                                      "ledger": args.public_briefing, "notebook": notebooks is not None,
+                                      "voice_seed": args.voice_seed,
                                       "retry_reasoning_effort": "low" if args.retry_low_effort else None,
                                       "strict_discussion": args.strict_discussion,
                                       "force_discussion_on_final_retry": args.force_discussion_on_final_retry,
@@ -230,14 +248,16 @@ def main() -> None:
                                                             prompt_cache=args.prompt_cache, thinking=args.thinking,
                                                             retry_effort="low" if args.retry_low_effort else None,
                                                             strict_discussion=args.strict_discussion,
-                                                            force_discussion_on_final_retry=args.force_discussion_on_final_retry)
+                                                            force_discussion_on_final_retry=args.force_discussion_on_final_retry,
+                                                            reserve_request=costs.reserve_opus if model == "claude-opus-5-6" else None)
                     else:
                         providers[model] = OpenAICompatible(client, model, reasoning_effort=args.reasoning_effort,
                                                             max_completion_tokens=args.max_completion_tokens,
                                                             prompt_cache=args.prompt_cache)
                 for seat in seats:
                     players[seat] = LLMPlayer(providers[seat_models[seat]], context, args.max_attempts, log_attempt,
-                                              before_attempt=costs.before_attempt, log_forced=log_forced)
+                                              before_attempt=costs.before_attempt, log_forced=log_forced,
+                                              notebook=notebooks[seat] if notebooks is not None else None)
                 try:
                     board, replay = run_scripted(args.players, seed=args.seed, cast_seed=args.cast_seed, players=players,
                                                  max_actions=args.max_actions, on_public_event=log_public_event,
@@ -261,6 +281,8 @@ def main() -> None:
     finally:
         public_log.close()
 
+    if notebooks is not None:
+        replay = replay.model_copy(update={"notebook": tuple(e for notes in notebooks.values() for e in notes)})
     (output / "public.json").write_text(board.model_dump_json(indent=2) + "\n", encoding="utf-8")
     (output / "replay.private.json").write_text(replay.model_dump_json(indent=2) + "\n", encoding="utf-8")
     match_id = save_run(args.replay_db, output, replay, llm=bool(seats))

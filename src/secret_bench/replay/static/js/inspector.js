@@ -34,6 +34,44 @@ function fold(label, count) {
   return wrapper;
 }
 
+function notebook(id, entries) {
+  const votes = entries.filter(({f}) => f.has_note).map(({f}) => f.decision.record);
+  if (!votes.length) return null;
+  const round = votes.at(-1).round_number;
+  const book = fold("Private notebook · through R"+round, votes.length);
+  const path = `/api/matches/${replay.match.id}/notebook/${id}?through_round=${round}`;
+  const body = node("div", null, "notebook");
+  book.append(body);
+  book.ontoggle = async () => {
+    if (!book.open || !book.isConnected || !allowed(id) || body.childElementCount) return;
+    body.append(node("p", "Loading check-ins…"));
+    try {
+      const response = await fetch(path);
+      if (!response.ok) throw new Error();
+      const notes = await response.json();
+      if (!book.isConnected || !allowed(id)) return;
+      body.replaceChildren(node("p", "Self-reports before voting, not verified facts. The two latest entries carry forward.", "note"));
+      for (const {round_number:r, report:n} of notes.reverse()) {
+        const vote = votes.find(v => v.round_number === r);
+        if (!vote) continue;
+        const page = node("section");
+        const shift = n.shift === "none" ? "No shift reported" : n.influence+" · "+n.shift;
+        page.append(node("small", "R"+r+" · "+n.confidence+" confidence"),
+          node("h4", "Lean: "+n.lean+" → Voted: "+voteWord(vote.action.yes)));
+        for (const [label,value] of [["Influence",shift],["Table read",n.read],["Carry forward",n.carry],["Plan",n.plan]]) {
+          const line = node("p");
+          line.append(node("strong", label), value);
+          page.append(line);
+        }
+        body.append(page);
+      }
+    } catch {
+      body.textContent = "Could not load notes. Reopen to retry.";
+    }
+  };
+  return book;
+}
+
 function inspectorCards(policies) {
   const row = node("div",null,"mini-hand");
   policies.forEach((p,i)=>{
@@ -111,7 +149,8 @@ function decisionView(pane, frame, index) {
   discussion.append(node("p","Player claims, newest first. These statements may be false.","note"));
   for(const post of posts.reverse()){
     const line=node("p");
-    line.append(node("strong","R"+post.round_number+" · "+publicName(post.author)+"  "),post.text);
+    const to = post.reply_from ? " → "+publicName(post.reply_from) : "";
+    line.append(node("strong","R"+post.round_number+" · "+publicName(post.author)+to+"  "),post.text);
     discussion.append(line);
   }
   const events = fold("Public events",facts.length);
@@ -121,8 +160,29 @@ function decisionView(pane, frame, index) {
     events.append(line);
   }
   knowledge.append(discussion,events);
+  const recordRows = e.public_election_facts?.record;
+  if (recordRows) {
+    const ledger = fold("Verified election record",recordRows.length);
+    for (const row of [...recordRows].reverse()) {
+      const line = node("p");
+      line.append(node("strong",`R${row.round} · ${row.nominated_by} nominated ${row.nominee} · ${row.election}`));
+      const facts = [];
+      if(row.yes) facts.push("Ja: "+(row.yes.join(", ")||"—"),"Nein: "+(row.no.join(", ")||"—"));
+      if(row.publicly_not_hitler) facts.push(row.publicly_not_hitler+" passed the Hitler check");
+      if(row.veto) facts.push("Veto "+row.veto);
+      if(row.government_policy) facts.push(titleCase(row.government_policy)+" enacted");
+      if(row.chaos_policy) facts.push("Chaos: "+row.chaos_policy);
+      if(row.power) facts.push(name(row.power)+(row.power_target?" → "+row.power_target:""));
+      line.append(facts.join(" · "));
+      ledger.append(line);
+    }
+    knowledge.append(ledger);
+  }
+  if(e.voice)knowledge.append(node("p","Voice · "+e.voice,"note"));
   const choices = node("section",null,"choices");
   choices.append(node("small",a.target!=null||a.kind==="nominate"?"Eligible players":"Available choices"),node("p",optionsFor(e)));
+  if(e.next_president)choices.append(node("p",person(e.next_president)+" nominates next from "+e.eligible_nominees.map(person).join(", ")));
+  if(e.remaining_speakers?.length)choices.append(node("p","Still waiting: "+e.remaining_speakers.map(person).join(", ")));
   if(e.reply_requested_by)choices.append(node("p","Reply requested by "+person(e.reply_requested_by)));
   if(e.eligible_replies?.length)choices.append(node("p","Can invite "+e.eligible_replies.map(person).join(", ")));
   const choice = node("section",null,"choice");
@@ -167,6 +227,10 @@ function inspector(index, selected, inspect) {
   caption.append(node("h3",publicName(id)),node("small",allowed(id)?titleCase(roster.get(id).role):"Public record"));
   hero.append(portrait(id),caption);
   pane.append(hero);
+  if (allowed(id)) {
+    const book = notebook(id, entries);
+    if (book) pane.append(book);
+  }
   let raw;
   if(!allowed(id)) pane.append(node("p","Only public actions are shown in this perspective.","note"));
   else if(delivery){

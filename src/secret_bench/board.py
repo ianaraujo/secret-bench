@@ -61,6 +61,7 @@ class PublicMessage(PublicEvent):
     phase: Literal[Phase.NOMINATION, Phase.VOTING, Phase.POST_POLICY_DISCUSSION, Phase.EXECUTIVE]
     author: SeatId
     text: str
+    reply_from: SeatId | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ChancellorNominated(PublicEvent):

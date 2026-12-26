@@ -39,6 +39,8 @@ class Pricing:
 
 def official_pricing(host: str, provider: str, model: str) -> Pricing | None:
     # USD per million tokens, standard synchronous API tier, 5-minute Claude writes.
+    if (host, provider, model) == ("api.anthropic.com", "claude", "claude-opus-5-6"):
+        return Pricing(Rates(4.00, 20.00, 0.20, 5.00))
     if (host, provider, model) == ("api.anthropic.com", "claude", "claude-haiku-5-5"):
         return Pricing(Rates(0.10, 0.50, 0.01, 0.125), Rates(0.50, 2.50, 0.05, 0.625))
     if (host, provider, model) == ("api.anthropic.com", "claude", "claude-sonnet-4-6"):
@@ -93,14 +95,35 @@ class MatchCosts:
     seat_pricing: dict[int, Pricing | None] = field(default_factory=dict)
     by_seat: dict[int, CostBucket] = field(default_factory=dict)
 
+    unreported_reserve: float = 0.0
+    pending_reserve: float = 0.0
+
+    def reserve_opus(self, payload_bytes: int, max_output: int) -> None:
+        if self.limit_usd is None:
+            return
+        # Text-only synchronous requests. Allow one token per UTF-8 byte plus
+        # ample API framing, all at the higher cache-write rate, and the entire
+        # output ceiling (thinking included). Calls are serial, including retries.
+        pricing = official_pricing("api.anthropic.com", "claude", "claude-opus-5-6")
+        assert pricing is not None
+        rates = pricing.standard
+        reserve = ((payload_bytes + 8192) * rates.cache_write + max_output * rates.output) / 1_000_000
+        if self.total.estimated_cost_usd + self.unreported_reserve + reserve > self.limit_usd:
+            raise PlayerError(f"Not enough budget for next Opus call (${reserve:.4f} reserve; "
+                              f"${self.limit_usd:g} limit)")
+        self.pending_reserve = reserve
+
     def before_attempt(self) -> None:
-        if self.limit_usd is not None and self.total.estimated_cost_usd >= self.limit_usd:
+        if self.limit_usd is not None and self.total.estimated_cost_usd + self.unreported_reserve >= self.limit_usd:
             raise PlayerError(f"Estimated provider cost reached the ${self.limit_usd:g} limit "
                               f"(${self.total.estimated_cost_usd:.6f} reported usage)")
 
     def add(self, attempt: Attempt) -> float | None:
         pricing = self.seat_pricing.get(attempt.seat, self.pricing)
         estimate = pricing.estimate(attempt.usage) if pricing is not None else None
+        if estimate is None:
+            self.unreported_reserve += self.pending_reserve
+        self.pending_reserve = 0.0
         self.total.add(attempt, estimate)
         self.by_seat.setdefault(attempt.seat, CostBucket()).add(attempt, estimate)
         self.by_stage.setdefault(attempt.stage, CostBucket()).add(attempt, estimate)
@@ -115,6 +138,7 @@ class MatchCosts:
             "seat_pricing_usd_per_million": {seat: asdict(price) if price is not None else None
                                              for seat, price in self.seat_pricing.items()},
             "limit_usd": self.limit_usd,
+            "unreported_reserve_usd": self.unreported_reserve,
             "total": self.total.report(priced),
             "retries": self.retries.report(priced),
             "by_stage": {stage: bucket.report(priced) for stage, bucket in self.by_stage.items()},
